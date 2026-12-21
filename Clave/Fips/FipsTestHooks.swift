@@ -14,6 +14,11 @@ import Security
 /// - `CLAVE_TEST_WIPE=1`: delete every account, every nsec and all signer
 ///   state (the `SharedKV` items: pairings, clients, pending, outbox), then
 ///   write what is left to `Documents/fips-wipe.txt`. Nothing else runs.
+/// - `MESHIGN_TEST_DOOR=1`: also open the loopback websocket door and write
+///   its port to `Documents/fips-door-port.txt`, so a NIP-46 client on the
+///   Mac can sign through the real door on a simulator with no FIPS Node.
+///   With `MESHIGN_TEST_TRUST=full`, every paired client is moved to Full
+///   trust each second for 10 minutes, so its requests sign with no tap.
 /// Never in a release build: the whole file is DEBUG.
 @MainActor
 enum FipsTestHooks {
@@ -35,6 +40,24 @@ enum FipsTestHooks {
                         let line = "\(req.id) \(outcome)\n"
                         let old = (try? String(contentsOf: f, encoding: .utf8)) ?? ""
                         try? (old + line).write(to: f, atomically: true, encoding: .utf8)
+                    }
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
+        }
+        if env["MESHIGN_TEST_DOOR"] == "1" {
+            Task { @MainActor in
+                await LockedSign.shared.foreground()
+                if let port = try? await FipsBunkerDoor.shared.start() {
+                    let f = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                        .appendingPathComponent("fips-door-port.txt")
+                    try? "\(port)".write(to: f, atomically: true, encoding: .utf8)
+                }
+                guard env["MESHIGN_TEST_TRUST"] == "full" else { return }
+                for _ in 0..<600 {
+                    for var c in SharedStorage.getClientPermissions() where c.trustLevel != .full {
+                        c.trustLevel = .full
+                        SharedStorage.saveClientPermissions(c)
                     }
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
