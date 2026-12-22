@@ -39,7 +39,8 @@ struct RepairOfferCard: View {
                 .buttonStyle(NightOutlineButtonStyle())
                 .accessibilityIdentifier("repair-keep-both")
                 Button("Same app") {
-                    SharedStorage.acceptRepairOffer(offer)
+                    let accepted = SharedStorage.acceptRepairOffer(offer)
+                    LockedSignOffer.shared.repaired(offer, accepted: accepted)
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     onDone()
                 }

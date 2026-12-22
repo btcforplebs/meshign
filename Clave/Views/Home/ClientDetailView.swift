@@ -125,8 +125,7 @@ struct ClientDetailView: View {
             Button("Change & Clear") {
                 if let level = pendingTrustLevel {
                     kindOverrides = [:]
-                    selectedTrust = level
-                    saveChanges()
+                    setTrust(level)
                 }
                 pendingTrustLevel = nil
             }
@@ -256,9 +255,14 @@ struct ClientDetailView: View {
             pendingTrustLevel = level
             showOverrideAlert = true
         } else {
-            selectedTrust = level
-            saveChanges()
+            setTrust(level)
         }
+    }
+
+    private func setTrust(_ level: TrustLevel) {
+        selectedTrust = level
+        saveChanges()
+        LockedSignOffer.shared.trustSaved(signer: appState.signerPubkeyHex, client: pubkey)
     }
 
     // MARK: - Permissions

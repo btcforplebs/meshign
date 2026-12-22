@@ -124,6 +124,11 @@ struct ApprovalSheet: View {
             }
         }
         .snapshotProtected()
+        // Once the sheet is gone, so the pairing ends the same way whatever
+        // the answer. `handshakeResult` stays nil after Deny or Cancel.
+        .onDisappear {
+            LockedSignOffer.shared.pairingClosed(client: parsedURI.clientPubkey, result: handshakeResult)
+        }
     }
 
     // MARK: - Signing-As Header (single / multi)

@@ -186,6 +186,8 @@ struct MainTabView: View {
         } message: { request in
             Text(alertMessage(for: request))
         }
+        // Asked at the root for the same reason; a request goes first.
+        .lockedSignOffer(LockedSignOffer.shared, held: appState.activeApprovalRequest != nil)
         .onAppear {
             #if DEBUG
             // Design stills: keep the explainer sheet off the screen.
