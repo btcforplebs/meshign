@@ -299,40 +299,7 @@ struct PendingRequestDetailView: View {
     private func approve() {
         processing = true
         Task {
-            // Persist the kind override BEFORE approving so a successful
-            // approval correctly transitions future requests for the same
-            // kind to auto-sign. If approval fails the override still
-            // applies — fine, the user opted in deliberately.
-            if alwaysAllow, let kind = request.eventKind {
-                let signer = request.signerPubkeyHex.isEmpty
-                    ? appState.signerPubkeyHex
-                    : request.signerPubkeyHex
-                appState.setKindOverride(
-                    signer: signer,
-                    client: request.clientPubkey,
-                    kind: kind,
-                    allowed: true
-                )
-            }
-            // v3 grant persistence — mirrors the sign_event override path
-            // above. Inline (rather than an AppState helper) because this is
-            // the sole writer and the data shape is local to this view's
-            // V3GrantChoice state. Tier S short-circuits at the UI level
-            // (no .alwaysKind / .alwaysKindScope branches are reachable
-            // because the picker isn't rendered).
-            if isV3Method, v3GrantChoice != .once, let kind = request.v3Kind {
-                let signer = request.signerPubkeyHex.isEmpty
-                    ? appState.signerPubkeyHex
-                    : request.signerPubkeyHex
-                if var perms = SharedStorage.getClientPermissions(signer: signer, client: request.clientPubkey) {
-                    let scopeKey: String? = (v3GrantChoice == .alwaysKindScope) ? request.v3Scope : nil
-                    var grants = perms.v3KindScopePermissions[request.method, default: []]
-                    grants.insert(KindScopeKey(kind: kind, scope: scopeKey))
-                    perms.v3KindScopePermissions[request.method] = grants
-                    SharedStorage.saveClientPermissions(perms)
-                }
-            }
-            let outcome = await appState.approvePendingRequest(request)
+            let outcome = await appState.approvePendingRequest(request, saveGrants: saveGrants)
             processing = false
             switch outcome {
             case .signed:
@@ -344,6 +311,47 @@ struct PendingRequestDetailView: View {
             case .failedAndRemoved(let reason):
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
                 errorMessage = reason
+            case .noLongerWaiting:
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                errorMessage = AppState.ApproveOutcome.noLongerWaitingText
+            }
+        }
+    }
+
+    /// Stores what the user chose next to Approve. Runs only while the request
+    /// is still waiting, so a stale screen can't grant anything.
+    private func saveGrants() {
+        // Persist the kind override BEFORE approving so a successful
+        // approval correctly transitions future requests for the same
+        // kind to auto-sign. If approval fails the override still
+        // applies — fine, the user opted in deliberately.
+        if alwaysAllow, let kind = request.eventKind {
+            let signer = request.signerPubkeyHex.isEmpty
+                ? appState.signerPubkeyHex
+                : request.signerPubkeyHex
+            appState.setKindOverride(
+                signer: signer,
+                client: request.clientPubkey,
+                kind: kind,
+                allowed: true
+            )
+        }
+        // v3 grant persistence — mirrors the sign_event override path
+        // above. Inline (rather than an AppState helper) because this is
+        // the sole writer and the data shape is local to this view's
+        // V3GrantChoice state. Tier S short-circuits at the UI level
+        // (no .alwaysKind / .alwaysKindScope branches are reachable
+        // because the picker isn't rendered).
+        if isV3Method, v3GrantChoice != .once, let kind = request.v3Kind {
+            let signer = request.signerPubkeyHex.isEmpty
+                ? appState.signerPubkeyHex
+                : request.signerPubkeyHex
+            if var perms = SharedStorage.getClientPermissions(signer: signer, client: request.clientPubkey) {
+                let scopeKey: String? = (v3GrantChoice == .alwaysKindScope) ? request.v3Scope : nil
+                var grants = perms.v3KindScopePermissions[request.method, default: []]
+                grants.insert(KindScopeKey(kind: kind, scope: scopeKey))
+                perms.v3KindScopePermissions[request.method] = grants
+                SharedStorage.saveClientPermissions(perms)
             }
         }
     }

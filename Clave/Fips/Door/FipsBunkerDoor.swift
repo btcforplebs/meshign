@@ -18,9 +18,11 @@ private let logger = Logger(subsystem: "dev.nostr.clave", category: "fips-door")
 /// - REQ: only gets answers for clients this connection has proved it is:
 ///   an answer goes only to connections that sent a fresh, verified 24133
 ///   signed by the client it answers (Tron, #3816 review item 3).
-/// Nothing is stored or forwarded. Answers no such connection took yet are
-/// held for `bufferTTL` and replayed only to a connection that proves that
-/// client, so a client that reconnects mid-request still gets them.
+/// Nothing is stored or forwarded. Every answer is held for `bufferTTL`, sent
+/// or not, and replayed only to a connection that proves that client and has
+/// not had it: a send into a dying link looks like any other, so a client that
+/// reconnects mid-request or mid-answer still gets it. A client can see an
+/// answer again on a new connection (same event id), never on the same one.
 /// Each connection has at most `maxInFlight` requests being verified at once.
 /// When every slot is taken, `reservedSlots` more stay for paired clients:
 /// a connection in one is kept only if its first EVENT proves a paired
@@ -87,7 +89,7 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
     /// would land on another client's connection.
     private var conns: [UInt64: Conn] = [:]
     private var nextConnId: UInt64 = 0
-    private var held: [(at: Date, event: [String: Any])] = []
+    private var held: [Held] = []
     private var boundPort: UInt16 = 0
     /// Request ids taken recently: a replayed request proves nothing.
     private var seenIds: [String] = []
@@ -97,6 +99,13 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
 
     /// Requests taken, for the Settings row.
     private(set) var requestsTaken = 0
+
+    /// An answer, and the connections it was sent on.
+    private struct Held {
+        let at: Date
+        let event: [String: Any]
+        var sentTo: Set<UInt64>
+    }
 
     private final class Conn {
         let id: UInt64
@@ -485,33 +494,46 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
     // MARK: - Answers
 
     /// Hands a signed answer to the connections that proved its client (its
-    /// `p` tag), on their matching subscriptions; held for a reconnecting
-    /// client when none took it. True when sent or held.
+    /// `p` tag), on their matching subscriptions, and holds it for that
+    /// client's next connection: a link can die with the answer on it and the
+    /// door never hears of it. True when sent or held.
     func deliver(_ event: [String: Any]) async -> Bool {
         queue.sync {
-            if !send(event, toProven: conns.values) {
-                held.removeAll { Date().timeIntervalSince($0.at) > Self.bufferTTL }
-                held.append((Date(), event))
-                if held.count > Self.maxBuffered { held.removeFirst(held.count - Self.maxBuffered) }
+            dropOldHeld()
+            held.append(Held(at: Self.now(), event: event, sentTo: send(event, toProven: conns.values)))
+            if held.count > Self.maxBuffered {
+                // One already sent makes room before one nobody got.
+                held.remove(at: held.firstIndex { !$0.sentTo.isEmpty } ?? 0)
             }
             return true
         }
     }
 
-    /// Held answers whose client `c` has proved, on its matching subs.
+    /// Held answers whose client `c` has proved and that `c` has not had, on
+    /// its matching subs.
     private func replayHeld(to c: Conn) {
-        held.removeAll { Date().timeIntervalSince($0.at) > Self.bufferTTL }
-        held = held.filter { !send($0.event, toProven: [c]) }
+        dropOldHeld()
+        for i in held.indices where !held[i].sentTo.contains(c.id) {
+            held[i].sentTo.formUnion(send(held[i].event, toProven: [c]))
+        }
     }
 
-    @discardableResult
-    private func send<S: Sequence>(_ event: [String: Any], toProven candidates: S) -> Bool where S.Element == Conn {
-        guard let client = Self.pTags(event).first else { return false }
-        var sent = false
+    private func dropOldHeld() {
+        let now = Self.now()
+        held.removeAll { now.timeIntervalSince($0.at) > Self.bufferTTL }
+    }
+
+    /// The clock for held answers. Tests swap it.
+    nonisolated(unsafe) static var now: () -> Date = { Date() }
+
+    /// Returns the connections it was sent on.
+    private func send<S: Sequence>(_ event: [String: Any], toProven candidates: S) -> Set<UInt64> where S.Element == Conn {
+        guard let client = Self.pTags(event).first else { return [] }
+        var sent: Set<UInt64> = []
         for c in candidates where c.clients.contains(client) {
             for (sub, filters) in c.subs where Self.matches(event, filters) {
                 send(["EVENT", sub, event], to: c)
-                sent = true
+                sent.insert(c.id)
             }
         }
         return sent

@@ -278,4 +278,173 @@ final class LowTrustRepeatTests: XCTestCase {
         XCTAssertEqual(stored.asks.prefix(2).map(\.requestEventJSON), ["e19", "e18"], "newest first")
         XCTAssertEqual(stored.asks[1].responseRelayUrl, "u18")
     }
+
+    /// Each ask is far bigger than a normal one, so the count cap never bites.
+    func testARowStaysUnderItsByteCapAndKeepsTheNewestAsk() throws {
+        func row(_ n: Int, bytes: Int) -> PendingRequest {
+            PendingRequest(id: "r\(n)", requestEventJSON: "\(n)".padding(toLength: bytes, withPad: "x", startingAt: 0),
+                           method: "sign_event", eventKind: 1, clientPubkey: "c", timestamp: 1000 + Double(n),
+                           responseRelayUrl: "u\(n)", signerPubkeyHex: "s", eventTextHash: "h")
+        }
+        for n in 1...5 { SharedStorage.queuePendingRequest(row(n, bytes: 300_000)) }
+        var stored = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        XCTAssertLessThanOrEqual(stored.asks.reduce(0) { $0 + $1.requestEventJSON.utf8.count }, 1_048_576)
+        XCTAssertEqual(stored.asks.map(\.responseRelayUrl), ["u5", "u4", "u3"], "the oldest asks go first")
+
+        SharedStorage.queuePendingRequest(row(6, bytes: 1_100_000))
+        stored = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        XCTAssertEqual(stored.asks.map(\.responseRelayUrl), ["u6"], "the newest ask is never dropped")
+    }
+
+    func testTenEarlierNormalAsksFitTheByteCap() throws {
+        for n in 0..<11 {
+            SharedStorage.queuePendingRequest(PendingRequest(
+                id: "r\(n)", requestEventJSON: String(repeating: "x", count: 92_000), method: "sign_event", eventKind: 1,
+                clientPubkey: "c", timestamp: 1000 + Double(n), responseRelayUrl: nil, signerPubkeyHex: "s", eventTextHash: "h"))
+        }
+        XCTAssertEqual(SharedStorage.getPendingRequests().first?.asks.count, 11)
+    }
+
+    // MARK: - Approve on a stale screen signs nothing
+
+    /// Approves a row the screen still shows and checks nothing came of it.
+    private func approveStale(_ shown: PendingRequest, line: UInt = #line) async {
+        let sent = box.events.count
+        let log = SharedStorage.getActivityLog().map(\.id)
+        let outcome = await AppState.performApprove(shown)
+        XCTAssertEqual("\(outcome)", "noLongerWaiting", line: line)
+        XCTAssertEqual(box.events.count, sent, "nothing is signed or sent", line: line)
+        XCTAssertEqual(SharedStorage.getActivityLog().map(\.id), log, line: line)
+    }
+
+    func testStaleApproveAfterAnApprovalSignsNothing() async throws {
+        try await ask("try-1", note)
+        let shown = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        let first = await AppState.performApprove(shown)
+        XCTAssertEqual(first, .signed)
+        await approveStale(shown)
+    }
+
+    func testStaleApproveAfterADenySignsNothing() async throws {
+        try await ask("try-1", note)
+        let shown = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        await AppState.handlePendingApprovalAction(requestId: shown.id, actionId: PendingApprovalCategory.denyActionId)
+        await approveStale(shown)
+    }
+
+    func testStaleApproveAfterExpirySignsNothing() async throws {
+        try await ask("try-1", note)
+        let shown = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        try age(by: PendingRequest.ttlSeconds + 1)
+        AppState().purgeStalePendingRequests()
+        XCTAssertTrue(SharedStorage.getPendingRequests().isEmpty)
+        await approveStale(shown)
+    }
+
+    func testStaleApproveOfAnExpiredRowStillOnDiskSignsNothing() async throws {
+        try await ask("try-1", note)
+        let shown = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        try age(by: PendingRequest.ttlSeconds + 1)
+        XCTAssertEqual(SharedStorage.getPendingRequests().count, 1, "not purged yet")
+        await approveStale(shown)
+    }
+
+    func testSecondApproveWhileTheFirstIsBeingSentSignsNothing() async throws {
+        try await ask("try-1", note)
+        let row = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        let box = box
+        let again: @MainActor () async -> Void = { _ = await AppState.performApprove(row) }
+        FipsResponseRoute.setDeliver { e in
+            box.events.append(e)
+            if box.events.count == 1 { await again() }
+            return true
+        }
+        let outcome = await AppState.performApprove(row)
+        XCTAssertEqual(outcome, .signed)
+        XCTAssertEqual(box.events.count, 1)
+        XCTAssertEqual(SharedStorage.getActivityLog().map(\.status), ["signed"])
+    }
+
+    func testStaleApproveLeavesTheOtherRequestsAlone() async throws {
+        try await ask("a", note)
+        try await ask("b", #"{"kind":1,"content":"other","tags":[],"created_at":1714078911}"#)
+        let app = AppState()
+        app.refreshPendingRequests()
+        let shown = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        AppState.performDeny(shown)
+        _ = await app.approvePendingRequest(shown)
+        XCTAssertTrue(box.events.isEmpty)
+        XCTAssertEqual(app.pendingRequests.count, 1, "the stale row leaves the list")
+        XCTAssertEqual(app.chainPosition, 1, "a tap that did nothing isn't counted")
+    }
+
+    func testStaleApproveSavesNoAlwaysAllow() async throws {
+        try await ask("try-1", note)
+        let shown = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        var saved = 0
+        AppState.performDeny(shown)
+        _ = await AppState().approvePendingRequest(shown) { saved += 1 }
+        XCTAssertEqual(saved, 0)
+
+        try await ask("try-2", note)
+        let waiting = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        let outcome = await AppState().approvePendingRequest(waiting) { saved += 1 }
+        XCTAssertEqual(outcome, .signed)
+        XCTAssertEqual(saved, 1)
+    }
+
+    // MARK: - Signed and pending never both show (issue 33, point 8)
+
+    private func setTrust(_ level: TrustLevel) throws {
+        var perms = try XCTUnwrap(SharedStorage.getClientPermissions(
+            signer: signer, client: try LightEvent.pubkeyHex(from: clientPriv)))
+        perms.trustLevel = level
+        SharedStorage.saveClientPermissions(perms)
+    }
+
+    func testApproveThatWorksOnTheSecondTryLeavesNoPendingEntry() async throws {
+        try await ask("try-1", note)
+        try await ask("try-2", note)
+        let box = box
+        FipsResponseRoute.setDeliver { _ in false }
+        _ = await AppState.performApprove(try XCTUnwrap(SharedStorage.getPendingRequests().first))
+        XCTAssertFalse(SharedStorage.getActivityLog().contains { $0.status == "signed" })
+        FipsResponseRoute.setDeliver { e in box.events.append(e); return true }
+        _ = await AppState.performApprove(try XCTUnwrap(SharedStorage.getPendingRequests().first))
+        XCTAssertEqual(SharedStorage.getActivityLog().filter { $0.status == "signed" }.count, 1)
+        XCTAssertFalse(SharedStorage.getActivityLog().contains { $0.status == "pending" })
+        XCTAssertTrue(SharedStorage.getPendingRequests().isEmpty)
+    }
+
+    /// Trust goes up while a request waits, and the client asks again: the
+    /// retry is signed at once, so the approval is no longer needed.
+    func testARetrySignedAfterTrustWentUpEndsTheWaitingApproval() async throws {
+        try await ask("try-1", note)
+        try await ask("try-2", note)
+        try setTrust(.full)
+        let r = try await ask("try-3", note)
+        XCTAssertEqual(r.status, "signed")
+
+        XCTAssertTrue(SharedStorage.getPendingRequests().isEmpty)
+        XCTAssertEqual(SharedStorage.getActivityLog().map(\.status), ["signed"])
+        let sent = try answers()
+        XCTAssertEqual(Set(sent.map(\.id)), ["try-1", "try-2", "try-3"])
+        XCTAssertEqual(Set(sent.map(\.result)).count, 1, "one signature for all three")
+    }
+
+    func testAnotherEventSignedAfterTrustWentUpLeavesTheApprovalWaiting() async throws {
+        try await ask("a", note)
+        try setTrust(.full)
+        try await ask("b", #"{"kind":1,"content":"other","tags":[],"created_at":1714078911}"#)
+        XCTAssertEqual(SharedStorage.getPendingRequests().count, 1)
+        XCTAssertEqual(try answers().map(\.id), ["b"])
+    }
+
+    func testARetryThatCannotBeSentLeavesTheApprovalWaiting() async throws {
+        try await ask("try-1", note)
+        try setTrust(.full)
+        FipsResponseRoute.setDeliver { _ in false }
+        try await ask("try-2", note)
+        XCTAssertEqual(SharedStorage.getPendingRequests().count, 1)
+    }
 }

@@ -574,7 +574,26 @@ enum LightSigner {
                                    signedReferencedEventId: signedReferencedEventId,
                                    signedEventJSON: signedEventJSON,
                                    v3Kind: v3Kind, v3Scope: v3Scope)
+
+        // Signed without a tap while an earlier ask for this very event still
+        // waits for one (trust was raised in between): that approval is done.
+        // Its asks get this same signed event.
+        var answered: PendingRequest?
+        if !skipProtection, let signedEventJSON, let text = params.first {
+            answered = SharedStorage.removePendingRequest(signer: signerPubkey, client: senderPubkey,
+                                                          eventTextHash: PendingRequest.hash(ofEventText: text))
+        }
+        if let answered {
+            SharedStorage.removePendingActivity(requestId: answered.id)
+            PendingApprovalBanner.clear(requestId: answered.id)
+        }
         logAndTrack(result: result, signerPubkey: signerPubkey, clientName: clientName)
+        if let answered, let signedEventJSON {
+            for ask in answered.asks {
+                await sendApproved(signedEventJSON: signedEventJSON, privateKey: privateKey,
+                                   requestEventJSON: ask.requestEventJSON, responseRelayUrl: ask.responseRelayUrl)
+            }
+        }
         return result
     }
 
