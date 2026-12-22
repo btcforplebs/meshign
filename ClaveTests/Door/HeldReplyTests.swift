@@ -6,8 +6,8 @@ import XCTest
 /// the door holds the reply. These pin who gets it afterwards. A REQ says
 /// only which client someone asks about, so it can't free a held reply: the
 /// client has to send one signed request (a `ping` will do) on its new
-/// connection. Nostr Vault only re-subscribes today, which is why it never
-/// gets the reply.
+/// connection. The same goes for an answer sent into a link that was dying:
+/// the door can't tell, so it holds sent ones too.
 final class HeldReplyTests: XCTestCase {
     private final class Link: DoorLink, @unchecked Sendable {
         private let lock = NSLock()
@@ -52,6 +52,7 @@ final class HeldReplyTests: XCTestCase {
         FipsBunkerDoor.isHosted = savedHosted
         FipsBunkerDoor.isPaired = savedPaired
         FipsBunkerDoor.dispatch = savedDispatch
+        FipsBunkerDoor.now = { Date() }
         door.stop()
         super.tearDown()
     }
@@ -255,6 +256,19 @@ final class HeldReplyTests: XCTestCase {
         // The count limit covers both kinds: the newest sent ones are kept.
         let otherAgain = try await open()
         XCTAssertEqual(otherAgain.link.eventIds, Array(ids.suffix(FipsBunkerDoor.maxBuffered - 1)))
+    }
+
+    func testAnAnswerThatWasSentIsKeptNoLongerThanAnyOther() async throws {
+        let lost = try await dieAsTheAnswerGoesOut()
+        FipsBunkerDoor.now = { Date().addingTimeInterval(FipsBunkerDoor.bufferTTL - 5) }
+        let inTime = try await subscribe()
+        try await sendRequest(try request(by: client, "ping"), on: inTime)
+        XCTAssertEqual(inTime.link.eventIds, [lost.answer])
+        // Sending it again doesn't start its time over.
+        FipsBunkerDoor.now = { Date().addingTimeInterval(FipsBunkerDoor.bufferTTL + 5) }
+        let late = try await subscribe()
+        try await sendRequest(try request(by: client, "ping 2"), on: late)
+        XCTAssertEqual(late.link.eventIds, [])
     }
 
     /// The websocket door itself, behind a proxy that dies the way a mesh
