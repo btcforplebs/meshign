@@ -4,8 +4,10 @@ import SwiftUI
 /// on as a signer. Guided Access and Auto-Lock are system settings an app
 /// can't change, so the card says where they are.
 struct SignerModeSetupCard: View {
-    var onStart: () -> Void
+    var onStart: () -> SignerMode.Start
     @Environment(\.dismiss) private var dismiss
+    /// Why the last Start didn't start.
+    @State var refused: String?
 
     struct Step: Identifiable {
         var id: String { title }
@@ -14,17 +16,30 @@ struct SignerModeSetupCard: View {
         let detail: String
     }
 
-    static let steps: [Step] = [
+    static let noPasscode = "This device has no passcode, so nothing could unlock Signer mode. Set one in the Settings app, then start again."
+
+    static func reason(_ start: SignerMode.Start) -> String? {
+        switch start {
+        case .started: return nil
+        case .noPasscode: return noPasscode
+        case .notSaved: return "Meshign couldn't save the lock on this device, so Signer mode didn't start. Try again."
+        }
+    }
+
+    static func steps(unlock: String) -> [Step] { [
         .init(symbol: "bolt.fill",
               title: "Keep it plugged in",
               detail: "The screen stays on while Signer mode runs."),
         .init(symbol: "lock.square",
               title: "Turn on Guided Access",
-              detail: "Settings › Accessibility › Guided Access. Then triple-click the side button in Meshign, so the device stays in Meshign."),
+              detail: "It keeps people in Meshign, so they can't switch to another app. Settings › Accessibility › Guided Access, then triple-click the side button in Meshign."),
+        .init(symbol: "person.badge.key.fill",
+              title: "Meshign locks itself",
+              detail: "The lock keeps people out of Meshign: opening it takes \(unlock). Apps on Full Trust keep signing while it's locked."),
         .init(symbol: "timer",
               title: "Set Auto-Lock as you want",
               detail: "Settings › Display & Brightness › Auto-Lock. Meshign keeps the screen on while it's open either way."),
-    ]
+    ] }
 
     var body: some View {
         ScrollView {
@@ -32,14 +47,14 @@ struct SignerModeSetupCard: View {
                 Eyebrow("Signer mode")
                 MetalTitle("Keep this device signing")
                     .padding(.top, 6)
-                Text("The screen goes dark with a small mark that moves slowly. Meshign keeps signing under it. Tap the screen to see the app.")
+                Text("The screen goes dark with a small mark that moves slowly. Meshign keeps signing under it. Tap the screen to unlock the app.")
                     .font(.subheadline)
                     .foregroundStyle(NV.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 10)
 
                 VStack(alignment: .leading, spacing: 18) {
-                    ForEach(Array(Self.steps.enumerated()), id: \.element.id) { i, step in
+                    ForEach(Array(Self.steps(unlock: DeviceOwnerAuthenticator.unlockName).enumerated()), id: \.element.id) { i, step in
                         HStack(alignment: .top, spacing: 14) {
                             ZStack {
                                 Circle().fill(NV.keyIndigo.opacity(0.35))
@@ -69,9 +84,22 @@ struct SignerModeSetupCard: View {
                 .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(NV.hairline, lineWidth: 1))
                 .padding(.top, 22)
 
+                if let refused {
+                    Label(refused, systemImage: "exclamationmark.triangle")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(NV.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("signer-mode-refused")
+                        .padding(.top, 18)
+                }
+
                 Button {
-                    dismiss()
-                    onStart()
+                    if let why = Self.reason(onStart()) {
+                        withAnimation { refused = why }
+                        UIAccessibility.post(notification: .announcement, argument: why)
+                    } else {
+                        dismiss()
+                    }
                 } label: {
                     Label("Start Signer mode", systemImage: "moon.fill")
                 }
@@ -95,10 +123,19 @@ struct SignerModeSetupCard: View {
 }
 
 /// Signer mode on Home: a button that opens the setup card, or, while the
-/// mode is on, the saver and Turn off buttons.
+/// mode is on, the Lock now and Turn off buttons.
 struct SignerModeRow: View {
     @State private var mode = SignerMode.shared
     @State private var showSetup = false
+
+    private static var stillRefused: String? {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["MESHIGN_STILL"] == "home-signer-card-nopasscode"
+            ? SignerModeSetupCard.noPasscode : nil
+        #else
+        nil
+        #endif
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -112,7 +149,7 @@ struct SignerModeRow: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(mode.isOn ? NV.mint : NV.silver)
                     Text(mode.isOn
-                         ? "The screen saver comes back a minute after your last tap."
+                         ? "Meshign locks a minute after your last tap."
                          : "Keep this device on as a signer, screen dark.")
                         .font(.footnote)
                         .foregroundStyle(NV.muted)
@@ -124,10 +161,10 @@ struct SignerModeRow: View {
 
             if mode.isOn {
                 HStack(spacing: 10) {
-                    Button("Turn off") { mode.turnOff() }
+                    Button("Turn off") { Task { await mode.turnOff() } }
                         .buttonStyle(NightOutlineButtonStyle())
                         .accessibilityIdentifier("signer-mode-off")
-                    Button("Screen saver") { mode.showSaver() }
+                    Button("Lock now") { mode.lock() }
                         .buttonStyle(NightOutlineButtonStyle())
                         .background(NV.keyIndigo, in: Capsule())
                         .accessibilityIdentifier("signer-mode-saver")
@@ -144,13 +181,14 @@ struct SignerModeRow: View {
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
             .stroke(mode.isOn ? NV.mint.opacity(0.35) : NV.hairline, lineWidth: 1))
         .sheet(isPresented: $showSetup) {
-            SignerModeSetupCard { mode.turnOn() }
+            SignerModeSetupCard(onStart: { mode.turnOn() }, refused: Self.stillRefused)
                 .preferredColorScheme(.dark)
         }
         #if DEBUG
         .onAppear {
-            // Design stills: MESHIGN_STILL=home-signer-card opens the card.
-            if ProcessInfo.processInfo.environment["MESHIGN_STILL"] == "home-signer-card" { showSetup = true }
+            // Design stills: MESHIGN_STILL=home-signer-card opens the card,
+            // home-signer-card-nopasscode with the no-passcode line.
+            if ProcessInfo.processInfo.environment["MESHIGN_STILL"]?.hasPrefix("home-signer-card") == true { showSetup = true }
         }
         #endif
     }

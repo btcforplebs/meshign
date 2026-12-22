@@ -19,6 +19,10 @@ private let logger = Logger(subsystem: "dev.nostr.clave", category: "banner")
 /// handled it). The banner the user expects has to come from the L1 path itself,
 /// which this helper provides.
 enum PendingApprovalBanner {
+    /// True while Signer mode is locked: anyone may be looking, so a new
+    /// request posts only that it waits. The app sets it at launch.
+    static var isLocked: () -> Bool = { false }
+
     /// Schedules a local notification matching the format NSE uses for
     /// pending-approval pushes (title varies by method, body has the v3
     /// kind + scope + tier banner when present, `.active` interruption).
@@ -41,20 +45,13 @@ enum PendingApprovalBanner {
         v3Kind: UInt32? = nil,
         v3Scope: String? = nil
     ) {
-        let content = makeContent(
+        let request = makeRequest(
             requestId: requestId,
             clientPubkey: clientPubkey,
             method: method,
             eventKind: eventKind,
             v3Kind: v3Kind,
             v3Scope: v3Scope
-        )
-
-        // No trigger → deliver immediately.
-        let request = UNNotificationRequest(
-            identifier: "pending-approval-\(requestId)",
-            content: content,
-            trigger: nil
         )
 
         UNUserNotificationCenter.current().add(request) { error in
@@ -64,6 +61,41 @@ enum PendingApprovalBanner {
                 logger.notice("[Banner] Scheduled pending-approval banner client=\(clientPubkey.prefix(8), privacy: .public) kind=\(eventKind ?? -1, privacy: .public)")
             }
         }
+    }
+
+    /// The notification to post. Locked or not, the identifier is the same,
+    /// so `clear` removes either one.
+    static func makeRequest(
+        requestId: String,
+        clientPubkey: String,
+        method: String = "sign_event",
+        eventKind: Int?,
+        v3Kind: UInt32? = nil,
+        v3Scope: String? = nil
+    ) -> UNNotificationRequest {
+        let content = isLocked() ? lockedContent() : makeContent(
+            requestId: requestId,
+            clientPubkey: clientPubkey,
+            method: method,
+            eventKind: eventKind,
+            v3Kind: v3Kind,
+            v3Scope: v3Scope
+        )
+        // No trigger → deliver immediately.
+        return UNNotificationRequest(
+            identifier: "pending-approval-\(requestId)",
+            content: content,
+            trigger: nil
+        )
+    }
+
+    /// No app, kind or scope, and no category, so no Approve or Deny.
+    private static func lockedContent() -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = "A request is waiting"
+        content.sound = .default
+        content.interruptionLevel = .active
+        return content
     }
 
     /// Pure builder for the notification content. Extracted from
