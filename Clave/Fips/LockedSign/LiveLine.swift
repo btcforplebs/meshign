@@ -11,7 +11,12 @@ private let logger = Logger(subsystem: "dev.nostr.clave", category: "locked-sign
 ///
 /// - A heartbeat every 2 s. The node treats a line with no heartbeat for 5 s as
 ///   gone (a suspended app sends no FIN), and wakes a parked download instead.
-/// - It closes ONLY when iOS ends the background time (the expiration handler)
+/// - In the background it closes once nothing is left to do, just before iOS
+///   suspends Meshign (`closeBeforeSuspend`), so the node wakes a parked
+///   download at once instead of trusting a dead line for 5 s and sending
+///   again 5 s after that. Never while a request is being signed or a reply
+///   is going out.
+/// - Otherwise only when iOS ends the background time (the expiration handler)
 ///   or the socket fails. No "close early when little time is left": in spike
 ///   T10 later wakes got 3–4 s, and that rule killed the line on every one.
 @MainActor
@@ -27,6 +32,16 @@ final class LiveLine {
     private var connectedAt: Date?
     private var current: ParkWire.Registration?
     private var idle: Timer?
+    /// Writes the socket has not taken yet.
+    private var writing = 0
+    /// A line Meshign closed, until the node closes its end: a request it
+    /// sent before it saw the close is still on it.
+    private var closing: NWConnection?
+    private var closingBuffer = Data()
+    private var closingTimer: Timer?
+    /// Closed before a suspend: a reply that comes later (an approval from
+    /// the lock screen) opens a new line instead of being dropped.
+    private var closedForSuspend = false
 
     /// A line made this recently is kept by a wake: a second wake right after
     /// the first (two waits answered together) must not drop the first's
@@ -37,6 +52,14 @@ final class LiveLine {
     /// and nothing queued: the budget drains across wakes (spike T9).
     var idleSeconds: TimeInterval = 3
 
+    /// Whether the line closes before Meshign is suspended: only while parked
+    /// downloads can wake it. With none, a request sent to the line in
+    /// Meshign's last seconds awake is better than one held until it opens.
+    var closesBeforeSuspend: () -> Bool = { false }
+    /// Requests at the signer now: the line stays while there are any.
+    var signing: () -> Int = { 0 }
+    /// How long to wait for the node to close its end.
+    var closeWait: TimeInterval = 1
     var onLines: ((Data) -> Void)?
     var onClosed: (() -> Void)?
 
@@ -86,6 +109,8 @@ final class LiveLine {
         conn = c
         connectedAt = Date()
         ready = false
+        writing = 0
+        closedForSuspend = false
         touch()
         c.stateUpdateHandler = { [weak self] st in
             Task { @MainActor in
@@ -114,6 +139,11 @@ final class LiveLine {
 
     /// Sends now, or once the line is up. A heartbeat is not `activity`.
     func send(_ line: Data, activity: Bool = true) {
+        if conn == nil, activity, closedForSuspend, let reg = current {
+            outbox.append(line)
+            connect(reg)
+            return
+        }
         guard conn != nil else { return }
         if activity { touch() }
         if ready { write(line) } else { outbox.append(line) }
@@ -130,6 +160,19 @@ final class LiveLine {
         }
     }
 
+    /// Meshign left the screen: it runs on under background time until it is
+    /// idle, then the line closes, instead of being suspended with it open.
+    func enteredBackground() {
+        guard conn != nil, closesBeforeSuspend() else { return }
+        takeBackgroundTime()
+        touch()
+    }
+
+    /// A request left the signer: its reply gets the full idle time to go out.
+    func signed() {
+        if bg != .invalid { touch() }
+    }
+
     /// Something happened on the line: restart the idle clock.
     private func touch() {
         idle?.invalidate()
@@ -142,9 +185,72 @@ final class LiveLine {
         guard bg != .invalid else { return }
         // Not yet sent: wait for the line, unless iOS ends the time first.
         if !outbox.isEmpty { touch(); return }
+        if conn != nil, closesBeforeSuspend() {
+            // A request at the signer, or a reply the socket has not taken.
+            if signing() > 0 || writing > 0 { touch(); return }
+            closeBeforeSuspend()
+            return
+        }
         endTask(bg); bg = .invalid
         logger.notice("[live] background time ended early: idle")
         ParkLog.note("background time ended: idle")
+    }
+
+    /// Closes Meshign's end and keeps the background time until the node has
+    /// closed its own (or `closeWait`), so iOS can't suspend Meshign with the
+    /// node still trusting the line. What the node sent before it saw the
+    /// close is handled on a new line (`late`); anything after goes to a
+    /// parked download.
+    private func closeBeforeSuspend() {
+        guard let c = conn else { return }
+        logger.notice("[live] idle: closing before suspend")
+        ParkLog.note("live line closing before suspend: idle")
+        hb?.invalidate(); hb = nil
+        idle?.invalidate(); idle = nil
+        endClosing()
+        closing = c
+        closingBuffer = buffer
+        conn = nil
+        buffer = Data()
+        ready = false
+        connectedAt = nil
+        closedForSuspend = true
+        c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+        closingTimer = Timer.scheduledTimer(withTimeInterval: closeWait, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closed() }
+        }
+        onClosed?()
+    }
+
+    /// Read from a line Meshign is closing.
+    private func late(_ data: Data?, ended: Bool) {
+        if let data, !data.isEmpty {
+            closingBuffer.append(data)
+            if closingBuffer.count > LockedSign.maxBodyBytes { closed(); return }
+            if let nl = closingBuffer.lastIndex(of: UInt8(ascii: "\n")) {
+                let whole = Data(closingBuffer[...nl])
+                closingBuffer = Data(closingBuffer[closingBuffer.index(after: nl)...])
+                if conn == nil, let reg = current { connect(reg) }
+                onLines?(whole)
+            }
+        }
+        if ended { closed() }
+    }
+
+    /// The node closed its end, or `closeWait` passed: Meshign may be
+    /// suspended now, unless a new line is open.
+    private func closed() {
+        guard closing != nil else { return }
+        endClosing()
+        guard conn == nil, bg != .invalid else { return }
+        endTask(bg); bg = .invalid
+        ParkLog.note("background time ended: line closed")
+    }
+
+    private func endClosing() {
+        closingTimer?.invalidate(); closingTimer = nil
+        closing?.cancel(); closing = nil
+        closingBuffer = Data()
     }
 
     /// When the app comes to the foreground: it no longer needs the
@@ -156,6 +262,7 @@ final class LiveLine {
 
     /// A reopen on a wake keeps the time it runs under and what is queued.
     func close(_ why: String, keepBackgroundTime: Bool = false, keepOutbox: Bool = false) {
+        endClosing()
         guard conn != nil || bg != .invalid else { return }
         logger.notice("[live] closed: \(why, privacy: .public)")
         ParkLog.note("live line closed: \(why)")
@@ -175,13 +282,26 @@ final class LiveLine {
     }
 
     private func write(_ d: Data) {
-        conn?.send(content: d, completion: .contentProcessed { _ in })
+        guard let c = conn else { return }
+        writing += 1
+        c.send(content: d, completion: .contentProcessed { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.conn === c else { return }
+                self.writing -= 1
+            }
+        })
     }
 
     private func read(_ c: NWConnection) {
         c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, fin, err in
             Task { @MainActor in
-                guard let self, self.conn === c else { return }
+                guard let self else { return }
+                if self.closing === c {
+                    self.late(data, ended: fin || err != nil)
+                    if self.closing === c { self.read(c) }
+                    return
+                }
+                guard self.conn === c else { return }
                 if let data, !data.isEmpty {
                     self.touch()
                     self.buffer.append(data)
