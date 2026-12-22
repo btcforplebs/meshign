@@ -69,7 +69,8 @@ final class LockedSign {
         w.onNewRun = { [weak self] in self?.newNodeRun() }
         return w
     }()
-    @ObservationIgnored private let line = LiveLine()
+    @ObservationIgnored let line = LiveLine()
+    @ObservationIgnored private let signing = SigningCount()
     @ObservationIgnored private var ledger = FrameLedger()
     @ObservationIgnored private var links: [String: ParkedLink] = [:]
     @ObservationIgnored private var handlers: [String: () -> Void] = [:]
@@ -77,6 +78,14 @@ final class LockedSign {
     private init() {
         line.onLines = { [weak self] d in self?.take(ParkWire.parse(d)) }
         line.onClosed = { [weak self] in self?.linesClosed() }
+        // Only with parked downloads to wake Meshign again.
+        line.closesBeforeSuspend = { [weak self] in self?.isEnabled ?? false }
+        line.signing = { [signing] in signing.count }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.line.enteredBackground() }
+        }
     }
 
     // MARK: - App events
@@ -91,8 +100,7 @@ final class LockedSign {
             if !isEnabled { state = .off }
             return
         }
-        line.open(reg)
-        line.foregrounded()
+        opened(reg)
         guard isEnabled else { state = .off; return }
         // A node restart while Meshign was away left every parked download
         // on a dead port or token: park them all again.
@@ -105,6 +113,15 @@ final class LockedSign {
                 self?.state = .ready(parked: have + added)
             }
         }
+    }
+
+    /// Opens the line after a register. That takes up to a second, and the
+    /// person may have left Meshign meanwhile: then the line still has to
+    /// close before iOS suspends it (Tron, #40).
+    func opened(_ reg: ParkWire.Registration,
+                inBackground: Bool = UIApplication.shared.applicationState == .background) {
+        line.open(reg)
+        if inBackground { line.enteredBackground() } else { line.foregrounded() }
     }
 
     /// `handleEventsForBackgroundURLSession`: iOS woke or relaunched Meshign
@@ -203,6 +220,9 @@ final class LockedSign {
         guard !doorWired else { return }
         doorWired = true
         FipsResponseRoute.setDeliver { await FipsBunkerDoor.shared.deliver($0) }
+        FipsBunkerDoor.dispatch = signing.counting(FipsBunkerDoor.dispatch) { [weak self] in
+            self?.line.signed()
+        }
         FipsDoorDispatch.onResult = { result in
             if result?.status == "pending" { SharedSignal.post(SharedSignal.pending) }
         }
@@ -271,6 +291,28 @@ final class LockedSign {
     }
 }
 
+/// Requests at the signer now, so the live line is not closed under one.
+nonisolated final class SigningCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    var count: Int { lock.withLock { n } }
+
+    /// `dispatch`, counted from its start until its reply was handed to the
+    /// door; then `done`, on the main actor after that reply's own hop there.
+    func counting(_ dispatch: @escaping @Sendable ([String: Any], String) async -> Void,
+                  done: @escaping @MainActor @Sendable () -> Void) -> @Sendable ([String: Any], String) async -> Void {
+        // A function, not a closure: it runs in its caller's isolation, as
+        // the door's own `dispatch` does.
+        @Sendable nonisolated(nonsending) func counted(_ ev: [String: Any], _ account: String) async {
+            lock.withLock { n += 1 }
+            await dispatch(ev, account)
+            await done()
+            lock.withLock { n -= 1 }
+        }
+        return counted
+    }
+}
+
 /// Frame ids already handed to the door (the node re-sends until `done`).
 nonisolated struct FrameLedger {
     static let keep = 2048
@@ -312,7 +354,9 @@ final class ParkedLink: DoorLink {
         let out = ParkWire.close(conn: conn)
         Task { @MainActor [weak self] in
             guard let self else { return }
-            self.line?.send(out)
+            // Not activity: only a reply opens a line again after it closed
+            // for a suspend, not the door dropping a stranger's connection.
+            self.line?.send(out, activity: false)
             self.onClose(self)
         }
     }
