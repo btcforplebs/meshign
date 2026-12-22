@@ -36,7 +36,10 @@ struct ClaveApp: App {
         // Scheme public, the rest private: a link can carry a pairing secret
         // (audit round 2, N4).
         logger.notice("[Deeplink] received via \(entry, privacy: .public): \(url.scheme ?? "?", privacy: .public) link \(url.absoluteString, privacy: .private)")
-        NotificationCenter.default.post(name: .deeplinkReceived, object: url)
+        // Signer mode keeps the link until the unlock.
+        SignerMode.shared.open(url) {
+            NotificationCenter.default.post(name: .deeplinkReceived, object: $0)
+        }
     }
 }
 
@@ -47,6 +50,8 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        SignerMode.shared.onLock = Self.clearDeliveredApprovals
+        SignerSaverWindow.install(SignerMode.shared)
         registerPendingApprovalCategory()
         #if DEBUG
         // Design stills: no permission prompt over the screen.
@@ -153,6 +158,18 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         logger.error("[APNs] Failed to register: \(error.localizedDescription)")
     }
 
+    /// Signer mode locked: requests already in Notification Center name the
+    /// app and what it wants. They stay pending in Meshign.
+    private static func clearDeliveredApprovals() {
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let ids = await center.deliveredNotifications()
+                .filter { $0.request.content.categoryIdentifier == PendingApprovalCategory.identifier }
+                .map(\.request.identifier)
+            center.removeDeliveredNotifications(withIdentifiers: ids)
+        }
+    }
+
     // MARK: - Foreground Push Handling
 
     func userNotificationCenter(
@@ -185,7 +202,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         if isLocalPendingBanner {
             // Don't re-process — this is our own scheduled banner, no APNs payload to handle.
             logger.notice("[App] willPresent: local banner id=\(identifier, privacy: .public) — show")
-            completionHandler([.banner, .sound, .list])
+            completionHandler(SignerMode.shared.presentation([.banner, .sound, .list]))
             return
         }
 
@@ -197,7 +214,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         if !title.isEmpty {
             // NSE marked this as pending or error — surface it.
             logger.notice("[App] willPresent: APNs push title=\"\(title, privacy: .public)\" — show")
-            completionHandler([.banner, .sound, .list])
+            completionHandler(SignerMode.shared.presentation([.banner, .sound, .list]))
         } else {
             // NSE marked this as silent success — suppress.
             logger.notice("[App] willPresent: APNs push empty title — suppress")
@@ -239,6 +256,13 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         // request in queue.
         guard actionId == PendingApprovalCategory.approveActionId
               || actionId == PendingApprovalCategory.denyActionId else {
+            completionHandler()
+            return
+        }
+
+        // Signer mode is locked: the request stays pending until the unlock.
+        guard SignerMode.shared.allowsNotificationActions else {
+            logger.notice("[App] action refused: Signer mode is locked")
             completionHandler()
             return
         }

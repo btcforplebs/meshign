@@ -5,7 +5,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Meshign uses the camera to scan sign-in codes.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Authenticate to view or export your secret key</string>
+	<string>Meshign uses Face ID to unlock Signer mode and to show your secret key.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>CFBundleURLTypes</key>
