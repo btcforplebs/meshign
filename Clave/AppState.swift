@@ -89,7 +89,7 @@ final class AppState {
     // useless event to the relay. `pendingRequestTTLSeconds` is the cutoff;
     // `purgeStalePendingRequests` is the active cleanup that also writes
     // an "expired" ActivityEntry so the user has a record.
-    static let pendingRequestTTLSeconds: Double = 300  // 5 minutes
+    static let pendingRequestTTLSeconds = PendingRequest.ttlSeconds  // 5 minutes
 
     /// Pending requests whose `timestamp` is within the TTL window. Read by
     /// the root alert binding, the bell badge, and the inbox sheet. SwiftUI
