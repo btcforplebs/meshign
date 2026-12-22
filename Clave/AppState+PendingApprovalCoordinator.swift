@@ -157,7 +157,7 @@ extension AppState {
     /// advances the chain counter synchronously so the alert title
     /// re-evaluates atomically with the queue shrinkage.
     func denyPendingRequest(_ request: PendingRequest) {
-        Self.performDeny(request)
+        let denied = Self.performDeny(request)
         advanceChainPosition()
         // Tell the client its request was rejected so it shows a clean
         // rejection instead of hanging — NIP-46 clients keep a request
@@ -166,7 +166,7 @@ extension AppState {
         // stays alive to finish the publish. (The lock-screen deny path
         // awaits this instead — see `handlePendingApprovalAction` — because
         // that process may be suspended before a detached send completes.)
-        Task { await Self.sendDenyResponse(request) }
+        Task { await Self.sendDenyResponse(denied) }
     }
 
     /// Synchronously refresh `pendingRequests` from `SharedStorage`,
@@ -210,12 +210,12 @@ extension AppState {
         case PendingApprovalCategory.approveActionId:
             _ = await performApprove(request)
         case PendingApprovalCategory.denyActionId:
-            performDeny(request)
+            let denied = performDeny(request)
             // Awaited (not fire-and-forget) on the lock-screen path: this
             // handler runs from AppDelegate's notification-action callback,
             // and the process may be suspended the moment it returns, so the
             // rejection publish has to complete before we hand control back.
-            await sendDenyResponse(request)
+            await sendDenyResponse(denied)
         default:
             break
         }
@@ -230,7 +230,12 @@ extension AppState {
     /// drop, rate-limit, auth) keeps the pending row so the user can retry
     /// from the inbox. Hard failures (no nsec, malformed event JSON, decoder
     /// error) clear the row because retry can't succeed.
-    static func performApprove(_ request: PendingRequest) async -> ApproveOutcome {
+    ///
+    /// Asked more than once (`PendingRequest.repeats`): the newest ask is the
+    /// one signed, and the ones before it get that same signed event.
+    static func performApprove(_ shown: PendingRequest) async -> ApproveOutcome {
+        // The screen may hold the row as it was before the client asked again.
+        let request = SharedStorage.getPendingRequests().first { $0.id == shown.id } ?? shown
         let signer: String
         if !request.signerPubkeyHex.isEmpty {
             signer = request.signerPubkeyHex
@@ -268,7 +273,15 @@ extension AppState {
                 responseRelayUrl: request.responseRelayUrl
             )
             if result.status == "signed" {
-                performRemovePending(request)
+                // Read again: the client may have asked once more meanwhile.
+                let row = performRemovePending(request)
+                if let signed = result.signedEventJSON {
+                    for ask in row.asks where ask.requestEventJSON != request.requestEventJSON {
+                        await LightSigner.sendApproved(signedEventJSON: signed, privateKey: privateKey,
+                                                       requestEventJSON: ask.requestEventJSON,
+                                                       responseRelayUrl: ask.responseRelayUrl)
+                    }
+                }
                 return .signed
             }
             let reason = result.errorMessage ?? "Couldn't send the answer over FIPS. Try Approve again."
@@ -279,8 +292,11 @@ extension AppState {
         }
     }
 
-    static func performDeny(_ request: PendingRequest) {
-        performRemovePending(request)
+    /// Returns the row as it was stored, so `sendDenyResponse` answers every
+    /// ask it stands for.
+    @discardableResult
+    static func performDeny(_ request: PendingRequest) -> PendingRequest {
+        let row = performRemovePending(request)
         // The pending entry is gone, so record the outcome in its place.
         SharedStorage.logActivity(ActivityEntry(
             id: UUID().uuidString,
@@ -292,6 +308,7 @@ extension AppState {
             errorMessage: "You denied this request",
             signerPubkeyHex: request.signerPubkeyHex
         ))
+        return row
     }
 
     /// Resolve the denied request's signer key and dispatch the NIP-46
@@ -319,16 +336,21 @@ extension AppState {
               let privateKey = try? Bech32.decodeNsec(nsec) else {
             return
         }
-        await LightSigner.sendRejection(
-            privateKey: privateKey,
-            requestEventJSON: request.requestEventJSON,
-            responseRelayUrl: request.responseRelayUrl
-        )
+        for ask in request.asks {
+            await LightSigner.sendRejection(
+                privateKey: privateKey,
+                requestEventJSON: ask.requestEventJSON,
+                responseRelayUrl: ask.responseRelayUrl
+            )
+        }
     }
 
-    private static func performRemovePending(_ request: PendingRequest) {
-        SharedStorage.removePendingRequest(id: request.id)
+    /// Returns the row as it was stored (`request` if it was gone already).
+    @discardableResult
+    private static func performRemovePending(_ request: PendingRequest) -> PendingRequest {
+        let row = SharedStorage.removePendingRequest(id: request.id)
         SharedStorage.removePendingActivity(requestId: request.id)
         PendingApprovalBanner.clear(requestId: request.id)
+        return row ?? request
     }
 }
