@@ -393,6 +393,88 @@ final class LowTrustRepeatTests: XCTestCase {
         XCTAssertEqual(saved, 1)
     }
 
+    // MARK: - Deny on a stale screen does nothing
+
+    /// Denies a row the screen still shows and checks nothing came of it.
+    private func denyStale(_ shown: PendingRequest, line: UInt = #line) async throws {
+        let sent = box.events.count
+        let log = SharedStorage.getActivityLog().map(\.id)
+        let denied: Any = AppState().denyPendingRequest(shown)
+        // The rejection is sent after the call returns.
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual("\(denied)", "false", line: line)
+        XCTAssertEqual(box.events.count, sent, "no rejection is sent", line: line)
+        XCTAssertEqual(SharedStorage.getActivityLog().map(\.id), log, "nothing is logged", line: line)
+    }
+
+    func testStaleDenyAfterAnApprovalDoesNothing() async throws {
+        try await ask("try-1", note)
+        let shown = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        _ = await AppState.performApprove(shown)
+        try await denyStale(shown)
+        XCTAssertEqual(SharedStorage.getActivityLog().map(\.status), ["signed"])
+    }
+
+    func testStaleDenyAfterADenyDoesNothing() async throws {
+        try await ask("try-1", note)
+        let shown = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        await AppState.handlePendingApprovalAction(requestId: shown.id, actionId: PendingApprovalCategory.denyActionId)
+        try await denyStale(shown)
+    }
+
+    func testStaleDenyAfterExpiryDoesNothing() async throws {
+        try await ask("try-1", note)
+        let shown = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        try age(by: PendingRequest.ttlSeconds + 1)
+        // Still on disk, from the screen and from the notification.
+        try await denyStale(shown)
+        await AppState.handlePendingApprovalAction(requestId: shown.id, actionId: PendingApprovalCategory.denyActionId)
+        XCTAssertTrue(box.events.isEmpty)
+        // Purged.
+        AppState().purgeStalePendingRequests()
+        try await denyStale(shown)
+        XCTAssertEqual(SharedStorage.getActivityLog().map(\.status), ["expired"])
+    }
+
+    func testStaleDenyAfterARetryWasSignedDoesNothing() async throws {
+        try await ask("try-1", note)
+        let shown = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        try setTrust(.full)
+        try await ask("try-2", note)
+        try await denyStale(shown)
+        XCTAssertEqual(SharedStorage.getActivityLog().map(\.status), ["signed"])
+    }
+
+    func testDenyWhileTheApprovalIsBeingSentDoesNothing() async throws {
+        try await ask("try-1", note)
+        let row = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        let box = box
+        let deny: @MainActor () async -> Void = { AppState().denyPendingRequest(row) }
+        FipsResponseRoute.setDeliver { e in
+            box.events.append(e)
+            if box.events.count == 1 { await deny() }
+            return true
+        }
+        let outcome = await AppState.performApprove(row)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(outcome, .signed)
+        XCTAssertEqual(box.events.count, 1)
+        XCTAssertEqual(SharedStorage.getActivityLog().map(\.status), ["signed"])
+    }
+
+    func testDenyInTheAppRefusesEveryAsk() async throws {
+        try await ask("try-1", note)
+        let shown = try XCTUnwrap(SharedStorage.getPendingRequests().first)
+        try await ask("try-2", note)
+        let denied: Any = AppState().denyPendingRequest(shown)
+        XCTAssertNotEqual("\(denied)", "false")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let sent = try answers()
+        XCTAssertEqual(Set(sent.map(\.id)), ["try-1", "try-2"])
+        XCTAssertTrue(sent.allSatisfy { $0.error == "user rejected" })
+        XCTAssertEqual(SharedStorage.getActivityLog().map(\.status), ["blocked"])
+    }
+
     // MARK: - Signed and pending never both show (issue 33, point 8)
 
     private func setTrust(_ level: TrustLevel) throws {
