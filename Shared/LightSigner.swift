@@ -386,6 +386,7 @@ enum LightSigner {
 
                     // Serialize the full request event so the app can process it later
                     var queuedRequestId: String? = nil
+                    var askedAgain = false
                     if let eventData = try? JSONSerialization.data(withJSONObject: requestEvent),
                        let eventJSON = String(data: eventData, encoding: .utf8) {
                         let pending = PendingRequest(
@@ -403,17 +404,23 @@ enum LightSigner {
                             responseRelayUrl: responseRelayUrl,
                             signerPubkeyHex: signerPubkey,
                             v3Kind: v3Kind,
-                            v3Scope: v3Scope
+                            v3Scope: v3Scope,
+                            eventTextHash: method == "sign_event" ? params.first.map(PendingRequest.hash(ofEventText:)) : nil
                         )
-                        SharedStorage.queuePendingRequest(pending)
-                        queuedRequestId = pending.id
+                        let rowId = SharedStorage.queuePendingRequest(pending)
+                        askedAgain = rowId != pending.id
+                        queuedRequestId = rowId
                     }
 
                     let result = RequestResult(method: method, eventKind: eventKind, clientPubkey: senderPubkey,
                                                status: "pending", errorMessage: "Queued for approval",
                                                pendingRequestId: queuedRequestId,
                                                v3Kind: v3Kind, v3Scope: v3Scope)
-                    logAndTrack(result: result, signerPubkey: signerPubkey, clientName: clientName)
+                    // The same event asked again joined the row that already
+                    // waits: that row has its activity entry.
+                    if !askedAgain {
+                        logAndTrack(result: result, signerPubkey: signerPubkey, clientName: clientName)
+                    }
                     // NIP-46: do NOT send any response while approval is still
                     // pending. A populated `error` field means the request
                     // failed *terminally* — NIP-46 §"Response Events": "its
@@ -1094,9 +1101,22 @@ enum LightSigner {
         responseRelays: [LightRelay]? = nil,
         responseRelayUrl: String? = nil
     ) async throws {
+        try await sendResponse(requestId: requestId, result: "", error: error, privateKey: privateKey,
+                               senderPubkeyData: senderPubkeyData, senderPubkey: senderPubkey, isNip04: isNip04,
+                               responseRelays: responseRelays, responseRelayUrl: responseRelayUrl)
+    }
+
+    private static func sendResponse(
+        requestId: String, result: String, error: String?,
+        privateKey: Data, senderPubkeyData: Data,
+        senderPubkey: String, isNip04: Bool,
+        responseRelays: [LightRelay]? = nil,
+        responseRelayUrl: String? = nil
+    ) async throws {
         // NIP-46 response shape requires `result` field even on errors —
         // see audit-5 + the matching note in handleRequest's response path.
-        let responseDict: [String: Any] = ["id": requestId, "result": "", "error": error]
+        var responseDict: [String: Any] = ["id": requestId, "result": result]
+        if let error { responseDict["error"] = error }
         guard let responseData = try? JSONSerialization.data(withJSONObject: responseDict),
               let responseJSON = String(data: responseData, encoding: .utf8) else { return }
 
@@ -1148,6 +1168,30 @@ enum LightSigner {
         requestEventJSON: String,
         responseRelayUrl: String?
     ) async {
+        await sendAnswer(result: "", error: "user rejected", privateKey: privateKey,
+                         requestEventJSON: requestEventJSON, responseRelayUrl: responseRelayUrl)
+    }
+
+    /// Answers a repeat of a request the user approved with the event that
+    /// approval signed. Nothing is signed for the user here. Best-effort,
+    /// like `sendRejection`.
+    static func sendApproved(
+        signedEventJSON: String,
+        privateKey: Data,
+        requestEventJSON: String,
+        responseRelayUrl: String?
+    ) async {
+        await sendAnswer(result: signedEventJSON, error: nil, privateKey: privateKey,
+                         requestEventJSON: requestEventJSON, responseRelayUrl: responseRelayUrl)
+    }
+
+    private static func sendAnswer(
+        result: String,
+        error: String?,
+        privateKey: Data,
+        requestEventJSON: String,
+        responseRelayUrl: String?
+    ) async {
         guard let data = requestEventJSON.data(using: .utf8),
               let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let senderPubkey = event["pubkey"] as? String,
@@ -1168,9 +1212,10 @@ enum LightSigner {
         // Respond with the same encryption family the client used (matches the
         // detection in handleRequest above).
         let isNip04 = encryptedContent.contains("?iv=")
-        try? await sendErrorResponse(
+        try? await sendResponse(
             requestId: requestId,
-            error: "user rejected",
+            result: result,
+            error: error,
             privateKey: privateKey,
             senderPubkeyData: senderPubkeyData,
             senderPubkey: senderPubkey,

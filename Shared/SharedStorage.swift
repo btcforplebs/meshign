@@ -191,30 +191,51 @@ enum SharedStorage {
 
     // MARK: - Pending Requests
 
-    static func queuePendingRequest(_ request: PendingRequest) {
-        var pending = getPendingRequests()
-        pending.append(request)
-        if pending.count > 20 {
-            // Evicted requests can't be answered any more: drop their
-            // "pending" activity entries too, or they read pending forever.
-            for dropped in pending.prefix(pending.count - 20) {
-                removePendingActivity(requestId: dropped.id)
+    /// Queues a request for a tap and returns the id of the row it waits in:
+    /// its own, or the row already waiting on the same event from the same
+    /// client (`PendingRequest.isAskedAgain`).
+    @discardableResult
+    static func queuePendingRequest(_ request: PendingRequest) -> String {
+        let rowId: String = locked {
+            var pending = getPendingRequests()
+            if let i = pending.firstIndex(where: { $0.isAskedAgain(by: request) }) {
+                pending[i].take(request)
+                save(pending, forKey: SharedConstants.pendingRequestsKey)
+                return pending[i].id
             }
-            pending = Array(pending.suffix(20))
+            pending.append(request)
+            if pending.count > 20 {
+                // Evicted requests can't be answered any more: drop their
+                // "pending" activity entries too, or they read pending forever.
+                for dropped in pending.prefix(pending.count - 20) {
+                    removePendingActivity(requestId: dropped.id)
+                }
+                pending = Array(pending.suffix(20))
+            }
+            save(pending, forKey: SharedConstants.pendingRequestsKey)
+            return request.id
         }
-        save(pending, forKey: SharedConstants.pendingRequestsKey)
         postPendingRequestsUpdated()
+        return rowId
     }
 
     static func getPendingRequests() -> [PendingRequest] {
         load(forKey: SharedConstants.pendingRequestsKey) ?? []
     }
 
-    static func removePendingRequest(id: String) {
-        var pending = getPendingRequests()
-        pending.removeAll { $0.id == id }
-        save(pending, forKey: SharedConstants.pendingRequestsKey)
+    /// Removes a row and returns it as stored, with every ask it stands for:
+    /// a repeat may have joined after the caller read it.
+    @discardableResult
+    static func removePendingRequest(id: String) -> PendingRequest? {
+        let removed: PendingRequest? = locked {
+            var pending = getPendingRequests()
+            let row = pending.first { $0.id == id }
+            pending.removeAll { $0.id == id }
+            save(pending, forKey: SharedConstants.pendingRequestsKey)
+            return row
+        }
         postPendingRequestsUpdated()
+        return removed
     }
 
     static func clearPendingRequests() {

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 struct ActivityEntry: Codable, Identifiable {
     let id: String
@@ -109,13 +110,29 @@ struct ActivityEntry: Codable, Identifiable {
 }
 
 /// A signing request for a protected kind, queued by the NSE for in-app approval.
+///
+/// One row can stand for several asks: a client that gets no answer sends the
+/// same event again with a new request id. `requestEventJSON` is the newest
+/// ask and `repeats` the ones before it. One tap answers them all.
 struct PendingRequest: Codable, Identifiable, Hashable {
+    /// How long a request waits for a tap, from its newest ask.
+    static let ttlSeconds: Double = 300
+    /// Older asks kept per row. Clients have given up on ones before that.
+    static let maxRepeats = 10
+
+    /// One ask this row stands for, and where its answer goes.
+    struct Ask: Codable, Hashable {
+        let requestEventJSON: String
+        let timestamp: Double
+        let responseRelayUrl: String?
+    }
+
     let id: String              // UUID
-    let requestEventJSON: String // full relay event JSON (encrypted content, pubkey, etc.)
+    var requestEventJSON: String // full relay event JSON (encrypted content, pubkey, etc.)
     let method: String
     let eventKind: Int?
     let clientPubkey: String
-    let timestamp: Double
+    var timestamp: Double
     /// Where the request came in: the FIPS door URL, or (relay build only)
     /// the relay it arrived on. Threaded back into LightSigner.handleRequest
     /// at approval time so the response goes back the same way.
@@ -124,7 +141,7 @@ struct PendingRequest: Codable, Identifiable, Hashable {
     /// Optional properties as nil without throwing, so pre-build-22 rows in
     /// UserDefaults decode cleanly. A nil here has no default relay to fall
     /// back on: the response is not sent (LightSigner.originRelayURL).
-    let responseRelayUrl: String?
+    var responseRelayUrl: String?
     /// Pubkey of the signer that should handle this request. Empty string for
     /// unmigrated legacy rows; populated for new rows enqueued by NSE / L1
     /// (Task 4 caller updates). Migration (Task 8) backfills.
@@ -145,6 +162,11 @@ struct PendingRequest: Codable, Identifiable, Hashable {
     /// gate, so we capture the string here defensively). Empty string for
     /// kinds without scope, nil for non-v3 methods.
     let v3Scope: String?
+    /// SHA-256 of the exact event text the client asked to sign (`sign_event`
+    /// only). Nil for other methods and older rows, which never merge.
+    let eventTextHash: String?
+    /// Earlier asks for the same event, oldest first.
+    private(set) var repeats: [Ask]
 
     init(
         id: String,
@@ -156,7 +178,8 @@ struct PendingRequest: Codable, Identifiable, Hashable {
         responseRelayUrl: String?,
         signerPubkeyHex: String = "",
         v3Kind: UInt32? = nil,
-        v3Scope: String? = nil
+        v3Scope: String? = nil,
+        eventTextHash: String? = nil
     ) {
         self.id = id
         self.requestEventJSON = requestEventJSON
@@ -168,6 +191,37 @@ struct PendingRequest: Codable, Identifiable, Hashable {
         self.signerPubkeyHex = signerPubkeyHex
         self.v3Kind = v3Kind
         self.v3Scope = v3Scope
+        self.eventTextHash = eventTextHash
+        self.repeats = []
+    }
+
+    static func hash(ofEventText text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Whether `other` asks for what this row is already waiting on: same
+    /// account, same client key and the very same event text. An expired row
+    /// is never brought back.
+    func isAskedAgain(by other: PendingRequest) -> Bool {
+        guard let eventTextHash, eventTextHash == other.eventTextHash else { return false }
+        return method == other.method && clientPubkey == other.clientPubkey
+            && signerPubkeyHex == other.signerPubkeyHex
+            && other.timestamp - timestamp < Self.ttlSeconds
+    }
+
+    /// Takes `other` as the newest ask. The id stays, so the alert, its
+    /// "Not now" and the banner still belong to one request.
+    mutating func take(_ other: PendingRequest) {
+        repeats.append(Ask(requestEventJSON: requestEventJSON, timestamp: timestamp, responseRelayUrl: responseRelayUrl))
+        repeats = Array(repeats.filter { other.timestamp - $0.timestamp < Self.ttlSeconds }.suffix(Self.maxRepeats))
+        requestEventJSON = other.requestEventJSON
+        timestamp = other.timestamp
+        responseRelayUrl = other.responseRelayUrl
+    }
+
+    /// Every ask, newest first.
+    var asks: [Ask] {
+        [Ask(requestEventJSON: requestEventJSON, timestamp: timestamp, responseRelayUrl: responseRelayUrl)] + repeats.reversed()
     }
 
     // Explicit Codable — promoted from synthesized so we can use
@@ -178,6 +232,7 @@ struct PendingRequest: Codable, Identifiable, Hashable {
         case id, requestEventJSON, method, eventKind, clientPubkey, timestamp
         case responseRelayUrl, signerPubkeyHex
         case v3Kind, v3Scope
+        case eventTextHash, repeats
     }
 
     init(from decoder: Decoder) throws {
@@ -192,6 +247,8 @@ struct PendingRequest: Codable, Identifiable, Hashable {
         signerPubkeyHex = try c.decodeIfPresent(String.self, forKey: .signerPubkeyHex) ?? ""
         v3Kind = try c.decodeIfPresent(UInt32.self, forKey: .v3Kind)
         v3Scope = try c.decodeIfPresent(String.self, forKey: .v3Scope)
+        eventTextHash = try c.decodeIfPresent(String.self, forKey: .eventTextHash)
+        repeats = try c.decodeIfPresent([Ask].self, forKey: .repeats) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -206,6 +263,8 @@ struct PendingRequest: Codable, Identifiable, Hashable {
         try c.encode(signerPubkeyHex, forKey: .signerPubkeyHex)
         try c.encodeIfPresent(v3Kind, forKey: .v3Kind)
         try c.encodeIfPresent(v3Scope, forKey: .v3Scope)
+        try c.encodeIfPresent(eventTextHash, forKey: .eventTextHash)
+        if !repeats.isEmpty { try c.encode(repeats, forKey: .repeats) }
     }
 }
 
