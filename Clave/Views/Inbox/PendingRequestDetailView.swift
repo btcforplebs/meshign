@@ -32,6 +32,7 @@ struct PendingRequestDetailView: View {
     @State private var v3GrantChoice: V3GrantChoice = .once
     @State private var processing = false
     @State private var errorMessage: String?
+    @State private var errorTitle = "Approval failed"
     @State private var showRawJSON = false
 
     var body: some View {
@@ -53,7 +54,7 @@ struct PendingRequestDetailView: View {
         }
         .navigationTitle("Pending Request")
         .navigationBarTitleDisplayMode(.inline)
-        .alert("Approval failed", isPresented: Binding(
+        .alert(errorTitle, isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
         ), presenting: errorMessage) { _ in
@@ -281,8 +282,11 @@ struct PendingRequestDetailView: View {
             .foregroundStyle(processing ? Color.secondary : Color.green)
 
             Button(role: .destructive) {
-                appState.denyPendingRequest(request)
-                dismiss()
+                if appState.denyPendingRequest(request) {
+                    dismiss()
+                } else {
+                    showNoLongerWaiting(AppState.ApproveOutcome.nothingDeniedText)
+                }
             } label: {
                 HStack {
                     Image(systemName: "xmark.circle.fill")
@@ -298,6 +302,7 @@ struct PendingRequestDetailView: View {
 
     private func approve() {
         processing = true
+        errorTitle = "Approval failed"
         Task {
             let outcome = await appState.approvePendingRequest(request, saveGrants: saveGrants)
             processing = false
@@ -312,10 +317,15 @@ struct PendingRequestDetailView: View {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
                 errorMessage = reason
             case .noLongerWaiting:
-                UINotificationFeedbackGenerator().notificationOccurred(.warning)
-                errorMessage = AppState.ApproveOutcome.noLongerWaitingText
+                showNoLongerWaiting(AppState.ApproveOutcome.noLongerWaitingText)
             }
         }
+    }
+
+    private func showNoLongerWaiting(_ text: String) {
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        errorTitle = "No longer waiting"
+        errorMessage = text
     }
 
     /// Stores what the user chose next to Approve. Runs only while the request

@@ -130,6 +130,7 @@ extension AppState {
         case noLongerWaiting
 
         static let noLongerWaitingText = "This request is no longer waiting. Nothing was signed."
+        static let nothingDeniedText = "This request is no longer waiting. Nothing was denied."
     }
 
     /// Approve a pending request from inside the running app (inbox swipe,
@@ -165,9 +166,14 @@ extension AppState {
 
     /// Deny a pending request from inside the running app. Like approve,
     /// advances the chain counter synchronously so the alert title
-    /// re-evaluates atomically with the queue shrinkage.
-    func denyPendingRequest(_ request: PendingRequest) {
-        let denied = Self.performDeny(request)
+    /// re-evaluates atomically with the queue shrinkage. Returns false, with
+    /// nothing logged or sent, if the request is no longer waiting.
+    @discardableResult
+    func denyPendingRequest(_ request: PendingRequest) -> Bool {
+        guard let denied = Self.performDeny(request) else {
+            refreshPendingRequests()
+            return false
+        }
         advanceChainPosition()
         // Tell the client its request was rejected so it shows a clean
         // rejection instead of hanging — NIP-46 clients keep a request
@@ -177,6 +183,7 @@ extension AppState {
         // awaits this instead — see `handlePendingApprovalAction` — because
         // that process may be suspended before a detached send completes.)
         Task { await Self.sendDenyResponse(denied) }
+        return true
     }
 
     /// Synchronously refresh `pendingRequests` from `SharedStorage`,
@@ -220,7 +227,7 @@ extension AppState {
         case PendingApprovalCategory.approveActionId:
             _ = await performApprove(request)
         case PendingApprovalCategory.denyActionId:
-            let denied = performDeny(request)
+            guard let denied = performDeny(request) else { return }
             // Awaited (not fire-and-forget) on the lock-screen path: this
             // handler runs from AppDelegate's notification-action callback,
             // and the process may be suspended the moment it returns, so the
@@ -326,9 +333,14 @@ extension AppState {
     }
 
     /// Returns the row as it was stored, so `sendDenyResponse` answers every
-    /// ask it stands for.
+    /// ask it stands for. Nil, with nothing logged, if it was answered or
+    /// expired since the screen was drawn, or its approval is being sent.
     @discardableResult
-    static func performDeny(_ request: PendingRequest) -> PendingRequest {
+    static func performDeny(_ shown: PendingRequest) -> PendingRequest? {
+        guard let request = waitingRequest(id: shown.id), !approving.contains(request.id) else {
+            PendingApprovalBanner.clear(requestId: shown.id)
+            return nil
+        }
         let row = performRemovePending(request)
         // The pending entry is gone, so record the outcome in its place.
         SharedStorage.logActivity(ActivityEntry(
