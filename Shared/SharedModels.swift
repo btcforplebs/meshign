@@ -119,6 +119,9 @@ struct PendingRequest: Codable, Identifiable, Hashable {
     static let ttlSeconds: Double = 300
     /// Older asks kept per row. Clients have given up on ones before that.
     static let maxRepeats = 10
+    /// Most a row's asks may add up to. A door message is at most 512 KB and a
+    /// normal NIP-44 ask about 90 KB, so all ten earlier normal asks fit.
+    static let maxRowBytes = 1_048_576
 
     /// One ask this row stands for, and where its answer goes.
     struct Ask: Codable, Hashable {
@@ -214,6 +217,11 @@ struct PendingRequest: Codable, Identifiable, Hashable {
     mutating func take(_ other: PendingRequest) {
         repeats.append(Ask(requestEventJSON: requestEventJSON, timestamp: timestamp, responseRelayUrl: responseRelayUrl))
         repeats = Array(repeats.filter { other.timestamp - $0.timestamp < Self.ttlSeconds }.suffix(Self.maxRepeats))
+        // Oldest asks go first when the row gets too big, never the newest.
+        var bytes = other.requestEventJSON.utf8.count + repeats.reduce(0) { $0 + $1.requestEventJSON.utf8.count }
+        while bytes > Self.maxRowBytes, !repeats.isEmpty {
+            bytes -= repeats.removeFirst().requestEventJSON.utf8.count
+        }
         requestEventJSON = other.requestEventJSON
         timestamp = other.timestamp
         responseRelayUrl = other.responseRelayUrl

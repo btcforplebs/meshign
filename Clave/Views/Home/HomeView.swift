@@ -17,6 +17,11 @@ struct HomeView: View {
     @State private var mesh = FipsMeshStore.shared
     @State private var node = FipsSignerNode.shared
 
+    #if DEBUG
+    /// Test hook: the paired and signed-today counters as this view shows them.
+    static var onCountersShown: (([Int]) -> Void)?
+    #endif
+
     private var signedTodayCount: Int {
         let startOfDay = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
         return activityLog.filter { $0.status == "signed" && $0.timestamp >= startOfDay }.count
@@ -55,6 +60,11 @@ struct HomeView: View {
                         .init(value: "\(signedTodayCount)", label: "signed today"),
                         .init(value: meshPeersValue, label: "mesh peers"),
                     ])
+                    #if DEBUG
+                    .onChange(of: [clients.count, signedTodayCount], initial: true) { _, shown in
+                        Self.onCountersShown?(shown)
+                    }
+                    #endif
                     .padding(.top, 18)
                     activityThread
                         .padding(.top, 22)
