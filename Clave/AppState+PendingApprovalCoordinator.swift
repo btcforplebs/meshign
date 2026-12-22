@@ -126,6 +126,10 @@ extension AppState {
         case signed
         case failedKeepingPending(reason: String)
         case failedAndRemoved(reason: String)
+        /// Approved, denied or expired elsewhere: nothing was signed.
+        case noLongerWaiting
+
+        static let noLongerWaitingText = "This request is no longer waiting. Nothing was signed."
     }
 
     /// Approve a pending request from inside the running app (inbox swipe,
@@ -141,14 +145,20 @@ extension AppState {
     /// paint "X of total-1" before settling on "X of total".
     ///
     /// `.failedKeepingPending` keeps the request for retry, so the chain
-    /// doesn't advance.
-    func approvePendingRequest(_ request: PendingRequest) async -> ApproveOutcome {
-        let outcome = await Self.performApprove(request)
+    /// doesn't advance. Neither does `.noLongerWaiting`: whatever answered the
+    /// request elsewhere counted it.
+    ///
+    /// `saveGrants` stores what the user ticked next to Approve ("always
+    /// allow"). It runs only if the request is still waiting.
+    func approvePendingRequest(_ request: PendingRequest, saveGrants: () -> Void = {}) async -> ApproveOutcome {
+        let outcome = await Self.performApprove(request, saveGrants: saveGrants)
         switch outcome {
         case .signed, .failedAndRemoved:
             advanceChainPosition()
         case .failedKeepingPending:
             break
+        case .noLongerWaiting:
+            refreshPendingRequests()
         }
         return outcome
     }
@@ -233,9 +243,22 @@ extension AppState {
     ///
     /// Asked more than once (`PendingRequest.repeats`): the newest ask is the
     /// one signed, and the ones before it get that same signed event.
-    static func performApprove(_ shown: PendingRequest) async -> ApproveOutcome {
-        // The screen may hold the row as it was before the client asked again.
-        let request = SharedStorage.getPendingRequests().first { $0.id == shown.id } ?? shown
+    ///
+    /// Only a request still waiting in storage is signed. The screen may be
+    /// stale: the client may have asked again, or the request may have been
+    /// answered or have expired since it was drawn.
+    static func performApprove(_ shown: PendingRequest, saveGrants: () -> Void = {}) async -> ApproveOutcome {
+        guard let request = waitingRequest(id: shown.id) else {
+            PendingApprovalBanner.clear(requestId: shown.id)
+            return .noLongerWaiting
+        }
+        // The row stays stored until its answer is sent, so a second Approve
+        // meanwhile would sign it twice.
+        guard approving.insert(request.id).inserted else {
+            return .failedKeepingPending(reason: "This request is already being approved.")
+        }
+        defer { approving.remove(request.id) }
+        saveGrants()
         let signer: String
         if !request.signerPubkeyHex.isEmpty {
             signer = request.signerPubkeyHex
@@ -290,6 +313,16 @@ extension AppState {
             performRemovePending(request)
             return .failedAndRemoved(reason: error.localizedDescription)
         }
+    }
+
+    /// Requests whose approval is being sent right now.
+    private static var approving: Set<String> = []
+
+    /// The stored row, unless it has expired. An expired row stays on disk
+    /// until the next purge.
+    private static func waitingRequest(id: String) -> PendingRequest? {
+        let cutoff = Date().timeIntervalSince1970 - pendingRequestTTLSeconds
+        return SharedStorage.getPendingRequests().first { $0.id == id && $0.timestamp > cutoff }
     }
 
     /// Returns the row as it was stored, so `sendDenyResponse` answers every
