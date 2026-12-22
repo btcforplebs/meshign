@@ -113,18 +113,16 @@ enum SignerSaverWindow {
     static func sync(_ mode: SignerMode) {
         installTouchSpy(mode)
         guard mode.isCovered else {
-            guard let cover = window else { return }
-            cover.isHidden = true
-            window = nil
-            for w in shutOff {
-                w.isUserInteractionEnabled = true
-                w.accessibilityElementsHidden = false
-            }
-            shutOff.first?.makeKey()
-            shutOff = []
+            guard window != nil else { return }
+            let app = shutOff.first
+            removeCover()
+            app?.makeKey()
             return
         }
         guard let scene = activeScene else { return }
+        // iOS can drop a background app's scene and keep the process. The
+        // cover of the old scene shows nowhere, so the new one gets its own.
+        if let old = window, old.windowScene !== scene { removeCover() }
         let cover = window ?? {
             let w = UIWindow(windowScene: scene)
             w.windowLevel = .alert + 1
@@ -145,17 +143,31 @@ enum SignerSaverWindow {
         if !cover.isKeyWindow { cover.makeKey() }
     }
 
+    private static func removeCover() {
+        window?.isHidden = true
+        window = nil
+        for w in shutOff {
+            w.isUserInteractionEnabled = true
+            w.accessibilityElementsHidden = false
+        }
+        shutOff = []
+    }
+
     private static var activeScene: UIWindowScene? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        return scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        return scenes.first { $0.activationState == .foregroundActive }
+            ?? scenes.first { $0.activationState == .foregroundInactive } ?? scenes.first
     }
+
+    static var touchSpyWindow: UIWindow? { touchSpy?.view as? UIWindow }
 
     /// Every touch in the app's window restarts the saver timer. It never
     /// takes a touch from the app.
     private static func installTouchSpy(_ mode: SignerMode) {
-        guard touchSpy == nil,
-              let main = activeScene?.windows.first(where: { $0.windowLevel == .normal && $0 !== window })
+        guard let scene = activeScene, touchSpyWindow?.windowScene !== scene,
+              let main = scene.windows.first(where: { $0.windowLevel == .normal && $0 !== window })
         else { return }
+        if let old = touchSpy { old.view?.removeGestureRecognizer(old) }
         let spy = TouchSpy { mode.touched() }
         main.addGestureRecognizer(spy)
         touchSpy = spy
@@ -167,7 +179,7 @@ enum SignerSaverWindow {
     }
 
     /// Sees a touch begin, then fails at once so the app gets it untouched.
-    private final class TouchSpy: UIGestureRecognizer {
+    final class TouchSpy: UIGestureRecognizer {
         let onTouch: () -> Void
         init(_ onTouch: @escaping () -> Void) {
             self.onTouch = onTouch

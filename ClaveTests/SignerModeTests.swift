@@ -541,6 +541,41 @@ final class SignerModeTests: XCTestCase {
         XCTAssertFalse(app.accessibilityElementsHidden)
     }
 
+    /// iOS can drop a background app's scene and keep the process. A window of
+    /// the old scene shows nowhere.
+    func testANewSceneGetsItsOwnCover() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let app = try XCTUnwrap(scene.windows.first { $0.windowLevel == .normal })
+        let mode = make()
+        mode.turnOn()
+        SignerSaverWindow.sync(mode)
+        defer { SignerSaverWindow.sync(make(off: true)) }
+        let old = try XCTUnwrap(SignerSaverWindow.window)
+        XCTAssertTrue(SignerSaverWindow.touchSpyWindow === app)
+
+        old.windowScene = nil
+        let gone = UIWindow(frame: .zero)
+        gone.windowScene = nil
+        try XCTUnwrap(app.gestureRecognizers?.first { $0 is SignerSaverWindow.TouchSpy }).move(to: gone)
+        app.isUserInteractionEnabled = true  // a new scene's window starts open
+        app.accessibilityElementsHidden = false
+        SignerSaverWindow.sync(mode)
+
+        let cover = try XCTUnwrap(SignerSaverWindow.window)
+        XCTAssertFalse(cover === old)
+        XCTAssertTrue(cover.windowScene === scene)
+        XCTAssertFalse(cover.isHidden)
+        XCTAssertFalse(app.isUserInteractionEnabled)
+        XCTAssertTrue(app.accessibilityElementsHidden)
+        XCTAssertTrue(SignerSaverWindow.touchSpyWindow === app, "touches in the new window hold the lock off")
+        SignerSaverWindow.sync(mode)
+        XCTAssertTrue(SignerSaverWindow.window === cover, "the same scene keeps its cover")
+
+        SignerSaverWindow.sync(make(off: true))
+        XCTAssertTrue(app.isUserInteractionEnabled)
+        XCTAssertFalse(app.accessibilityElementsHidden)
+    }
+
     private func make(off: Bool) -> SignerMode {
         lockStore.state = .off
         return make()
@@ -558,4 +593,9 @@ final class SignerModeTests: XCTestCase {
             XCTAssertGreaterThan(seen.count, 10, "the mark wanders, so no pixel stays lit")
         }
     }
+}
+
+private extension UIGestureRecognizer {
+    /// A recognizer sits on one view: adding it to another takes it off the first.
+    func move(to view: UIView) { view.addGestureRecognizer(self) }
 }
