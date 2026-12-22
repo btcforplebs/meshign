@@ -204,6 +204,40 @@ final class LiveLineCloseTests: XCTestCase {
         node.stop()
     }
 
+    /// The person leaves Meshign while it is still registering (Tron, #40):
+    /// the line opens in the background and must still close before suspend.
+    func testLeavingWhileRegisteringStillClosesTheLine() async throws {
+        let node = try ParkNode(); await node.start()
+        let line = LockedSign.shared.line
+        let old = (line.idleSeconds, line.background, line.beginTask, line.endTask, line.closesBeforeSuspend)
+        defer {
+            line.close("test end")
+            (line.idleSeconds, line.background, line.beginTask, line.endTask, line.closesBeforeSuspend) = old
+            node.stop()
+        }
+        line.close("test start")
+        var suspended = false
+        line.idleSeconds = 0.6
+        line.background = { true }
+        line.beginTask = { _ in suspended = false; return UIBackgroundTaskIdentifier(rawValue: 9) }
+        line.endTask = { _ in suspended = true; node.freeze() }
+        line.closesBeforeSuspend = { true }
+
+        LockedSign.shared.opened(ParkWire.Registration(port: node.port, token: "t0k"), inBackground: true)
+        XCTAssertTrue(line.holdsBackgroundTime, "it runs on until the line is closed")
+        await until("the line is up") { node.hasLine }
+        await until("suspended") { suspended }
+        XCTAssertFalse(line.isOpen)
+        node.request("post")
+        await until("a parked download takes it", 12) { node.waitTook("post") != nil }
+        XCTAssertLessThan(node.waitTook("post") ?? .infinity, 1)
+
+        // Still in front: the line stays, with no background time.
+        LockedSign.shared.opened(ParkWire.Registration(port: node.port, token: "t0k"), inBackground: false)
+        XCTAssertFalse(line.holdsBackgroundTime)
+        XCTAssertTrue(line.isOpen)
+    }
+
     /// The line never closes under a request at the signer, and its reply
     /// goes out before it does.
     func testTheLineStaysWhileARequestIsSigned() async throws {

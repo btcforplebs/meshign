@@ -100,8 +100,7 @@ final class LockedSign {
             if !isEnabled { state = .off }
             return
         }
-        line.open(reg)
-        line.foregrounded()
+        opened(reg)
         guard isEnabled else { state = .off; return }
         // A node restart while Meshign was away left every parked download
         // on a dead port or token: park them all again.
@@ -114,6 +113,15 @@ final class LockedSign {
                 self?.state = .ready(parked: have + added)
             }
         }
+    }
+
+    /// Opens the line after a register. That takes up to a second, and the
+    /// person may have left Meshign meanwhile: then the line still has to
+    /// close before iOS suspends it (Tron, #40).
+    func opened(_ reg: ParkWire.Registration,
+                inBackground: Bool = UIApplication.shared.applicationState == .background) {
+        line.open(reg)
+        if inBackground { line.enteredBackground() } else { line.foregrounded() }
     }
 
     /// `handleEventsForBackgroundURLSession`: iOS woke or relaunched Meshign
