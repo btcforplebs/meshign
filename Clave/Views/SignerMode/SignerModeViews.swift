@@ -4,10 +4,10 @@ import SwiftUI
 /// on as a signer. Guided Access and Auto-Lock are system settings an app
 /// can't change, so the card says where they are.
 struct SignerModeSetupCard: View {
-    /// False when the device has no passcode, so the mode didn't start.
-    var onStart: () -> Bool
+    var onStart: () -> SignerMode.Start
     @Environment(\.dismiss) private var dismiss
-    @State var needsPasscode = false
+    /// Why the last Start didn't start.
+    @State var refused: String?
 
     struct Step: Identifiable {
         var id: String { title }
@@ -17,6 +17,14 @@ struct SignerModeSetupCard: View {
     }
 
     static let noPasscode = "This device has no passcode, so nothing could unlock Signer mode. Set one in the Settings app, then start again."
+
+    static func reason(_ start: SignerMode.Start) -> String? {
+        switch start {
+        case .started: return nil
+        case .noPasscode: return noPasscode
+        case .notSaved: return "Meshign couldn't save the lock on this device, so Signer mode didn't start. Try again."
+        }
+    }
 
     static func steps(unlock: String) -> [Step] { [
         .init(symbol: "bolt.fill",
@@ -76,21 +84,21 @@ struct SignerModeSetupCard: View {
                 .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(NV.hairline, lineWidth: 1))
                 .padding(.top, 22)
 
-                if needsPasscode {
-                    Label(Self.noPasscode, systemImage: "exclamationmark.triangle")
+                if let refused {
+                    Label(refused, systemImage: "exclamationmark.triangle")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(NV.amber)
                         .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("signer-mode-no-passcode")
+                        .accessibilityIdentifier("signer-mode-refused")
                         .padding(.top, 18)
                 }
 
                 Button {
-                    if onStart() {
-                        dismiss()
+                    if let why = Self.reason(onStart()) {
+                        withAnimation { refused = why }
+                        UIAccessibility.post(notification: .announcement, argument: why)
                     } else {
-                        withAnimation { needsPasscode = true }
-                        UIAccessibility.post(notification: .announcement, argument: Self.noPasscode)
+                        dismiss()
                     }
                 } label: {
                     Label("Start Signer mode", systemImage: "moon.fill")
@@ -120,11 +128,12 @@ struct SignerModeRow: View {
     @State private var mode = SignerMode.shared
     @State private var showSetup = false
 
-    private static var stillNoPasscode: Bool {
+    private static var stillRefused: String? {
         #if DEBUG
         ProcessInfo.processInfo.environment["MESHIGN_STILL"] == "home-signer-card-nopasscode"
+            ? SignerModeSetupCard.noPasscode : nil
         #else
-        false
+        nil
         #endif
     }
 
@@ -172,7 +181,7 @@ struct SignerModeRow: View {
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
             .stroke(mode.isOn ? NV.mint.opacity(0.35) : NV.hairline, lineWidth: 1))
         .sheet(isPresented: $showSetup) {
-            SignerModeSetupCard(onStart: { mode.turnOn() }, needsPasscode: Self.stillNoPasscode)
+            SignerModeSetupCard(onStart: { mode.turnOn() }, refused: Self.stillRefused)
                 .preferredColorScheme(.dark)
         }
         #if DEBUG

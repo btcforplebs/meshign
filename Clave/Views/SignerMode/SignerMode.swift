@@ -39,7 +39,8 @@ final class SystemSignerModeDevice: SignerModeDevice {
 /// The lock: whenever the saver shows, only Face ID, Touch ID or the device
 /// passcode opens the app. It locks when the mode starts, when the saver
 /// comes back `saverDelay` after the last touch, when the app goes to the
-/// background, and when it's reopened after a quit (`isOn` is kept on disk).
+/// background, and when it's reopened after a quit or a reinstall (the setting
+/// is in the keychain). If the setting can't be read, the app stays covered.
 /// Links wait for the unlock, notification actions are refused, and a request
 /// that needs a tap only changes the saver's line.
 /// Off (it asks for the unlock too): the brightness and the idle timer go
@@ -47,13 +48,15 @@ final class SystemSignerModeDevice: SignerModeDevice {
 @MainActor
 @Observable
 final class SignerMode {
-    static let shared = SignerMode(device: SystemSignerModeDevice(), auth: DeviceOwnerAuthenticator(), isActive: false)
+    static let shared = SignerMode(device: SystemSignerModeDevice(), auth: DeviceOwnerAuthenticator(),
+                                   lockStore: KeychainSignerLockStore(), isActive: false)
 
     static let minimumBrightness: CGFloat = 0
     /// How long a link waits for the unlock, as long as onboarding keeps one.
     static let linkLifetime: TimeInterval = 600
 
-    private static let onKey = "signerMode.on"
+    enum Start { case started, noPasscode, notSaved }
+
     private static let brightnessKey = "signerMode.brightness"
 
     private(set) var isOn = false
@@ -66,6 +69,8 @@ final class SignerMode {
     private(set) var isWaiting = false
     /// A tap found no device passcode to ask for.
     private(set) var needsPasscode = false
+    /// The keychain hasn't said yet whether the mode is on. Locked till then.
+    private(set) var isUnsure = false
 
     /// True while a request waits for the owner's answer.
     @ObservationIgnored var requestWaits: @MainActor () -> Bool = { false }
@@ -75,12 +80,15 @@ final class SignerMode {
 
     @ObservationIgnored private let device: SignerModeDevice
     @ObservationIgnored private let auth: SignerAuthenticator
+    @ObservationIgnored private let lockStore: SignerLockStore
     @ObservationIgnored private let store: UserDefaults
     @ObservationIgnored private let saverDelay: Duration
+    @ObservationIgnored private let rereadDelay: Duration
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var savedIdleTimer = false
     @ObservationIgnored private var saverTask: Task<Void, Never>?
     @ObservationIgnored private var waitingTask: Task<Void, Never>?
+    @ObservationIgnored private var rereadTask: Task<Void, Never>?
     @ObservationIgnored private var isActive: Bool
     @ObservationIgnored private var isAuthenticating = false
     /// Goes up with every lock, so an unlock that was asked for before one
@@ -88,28 +96,32 @@ final class SignerMode {
     @ObservationIgnored private var lockCount = 0
     @ObservationIgnored private var heldLink: (url: URL, at: Date, deliver: (URL) -> Void)?
 
-    init(device: SignerModeDevice, auth: SignerAuthenticator, store: UserDefaults = .standard,
-         saverDelay: Duration = .seconds(60), isActive: Bool = true,
+    init(device: SignerModeDevice, auth: SignerAuthenticator, lockStore: SignerLockStore,
+         store: UserDefaults = .standard, saverDelay: Duration = .seconds(60),
+         rereadDelay: Duration = .seconds(1), isActive: Bool = true,
          now: @escaping () -> Date = { Date() }) {
         self.device = device
         self.auth = auth
+        self.lockStore = lockStore
         self.store = store
         self.saverDelay = saverDelay
+        self.rereadDelay = rereadDelay
         self.isActive = isActive
         self.now = now
-        restore()
+        readSetting()
     }
 
     // MARK: On and off
 
-    /// False when the device has no passcode: nothing could unlock it.
+    /// Doesn't start without a device passcode, since nothing could unlock it,
+    /// or when the setting can't be saved, since a reinstall would open it.
     @discardableResult
-    func turnOn() -> Bool {
-        guard !isOn else { return true }
-        guard auth.canAuthenticate else { return false }
-        store.set(true, forKey: Self.onKey)
+    func turnOn() -> Start {
+        guard !isOn else { return .started }
+        guard auth.canAuthenticate else { return .noPasscode }
+        guard lockStore.save() else { return .notSaved }
         begin()
-        return true
+        return .started
     }
 
     /// Asks for the unlock first. Cancel or fail goes back to the saver.
@@ -134,7 +146,7 @@ final class SignerMode {
     }
 
     private func end() {
-        store.removeObject(forKey: Self.onKey)
+        lockStore.clear()
         saverTask?.cancel()
         isOn = false
         isLocked = false
@@ -144,11 +156,35 @@ final class SignerMode {
         deliverHeldLink()
     }
 
-    /// Back on after a quit. Also asked when the app shows: a process started
-    /// before the first unlock after a restart can't read the setting yet.
-    private func restore() {
-        guard !isOn, store.bool(forKey: Self.onKey) else { return }
-        begin()
+    /// At launch, and again while the keychain doesn't answer: a process
+    /// started before the first unlock after a restart can't read it yet.
+    private func readSetting() {
+        rereadTask?.cancel()
+        switch lockStore.read() {
+        case .on:
+            isUnsure = false
+            begin()
+        case .off:
+            guard isUnsure else { return }
+            isUnsure = false
+            isLocked = false
+            refreshWaiting()
+            deliverHeldLink()
+        case .unreadable:
+            isUnsure = true
+            isLocked = true
+            update()
+            let delay = rereadDelay
+            rereadTask = Task { [weak self] in
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled else { return }
+                self?.readAgainIfUnsure()
+            }
+        }
+    }
+
+    private func readAgainIfUnsure() {
+        if isUnsure { readSetting() }
     }
 
     // MARK: Lock and unlock
@@ -166,6 +202,7 @@ final class SignerMode {
 
     /// A tap on the saver.
     func unlock() async {
+        readAgainIfUnsure()
         guard isOn, isLocked, !isAuthenticating else { return }
         let ok = await authenticated("Unlock Meshign")
         if ok {
@@ -220,7 +257,7 @@ final class SignerMode {
 
     func didBecomeActive() {
         isActive = true
-        restore()
+        readAgainIfUnsure()
         guard isOn else { return }
         device.idleTimerDisabled = true
         if !isLocked, !isAuthenticating { scheduleSaver() }
@@ -231,7 +268,7 @@ final class SignerMode {
 
     /// Passes a link on, or keeps the newest one until the unlock.
     func open(_ url: URL, deliver: @escaping (URL) -> Void) {
-        restore()
+        readAgainIfUnsure()
         guard isLocked else { deliver(url); return }
         heldLink = (url, now(), deliver)
         refreshWaiting()
@@ -246,7 +283,7 @@ final class SignerMode {
     /// Approve and Deny on a notification. iOS only asks for Face ID there
     /// when the device itself is locked, and in Signer mode it isn't.
     var allowsNotificationActions: Bool {
-        restore()
+        readAgainIfUnsure()
         return !isLocked
     }
 
@@ -277,13 +314,13 @@ final class SignerMode {
 
     /// Sets the cover and the brightness from the state.
     private func update() {
-        let covered = isOn && (isLocked || (!isActive && !isAuthenticating))
+        let covered = isLocked || (isOn && !isActive && !isAuthenticating)
         if covered != isCovered {
             isCovered = covered
             onCoverChange(covered)
         }
         // Dark only while the saver has nothing to say and no prompt is up.
-        if isLocked, isActive, !isAuthenticating, !isWaiting, !needsPasscode { dim() } else { restoreBrightness() }
+        if isOn, isLocked, isActive, !isAuthenticating, !isWaiting, !needsPasscode { dim() } else { restoreBrightness() }
     }
 
     /// The brightness to give back is on disk too, so a quit under the saver

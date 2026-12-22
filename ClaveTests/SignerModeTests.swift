@@ -1,3 +1,4 @@
+import Security
 import UserNotifications
 import XCTest
 @testable import Clave
@@ -27,12 +28,24 @@ final class SignerModeTests: XCTestCase {
         func cancel() { cancelled += 1 }
     }
 
+    /// The keychain entry. A second mode with the same one is the app reopened,
+    /// or installed again.
+    final class FakeLockStore: SignerLockStore {
+        var state = SignerLockState.off
+        var saves = true
+        private(set) var reads = 0
+        func read() -> SignerLockState { reads += 1; return state }
+        func save() -> Bool { if saves { state = .on }; return saves }
+        func clear() { state = .off }
+    }
+
     private final class Request { var waits = false }
 
     private var store: UserDefaults!
     private let suite = "SignerModeTests"
     private var device = FakeDevice()
     private var auth = FakeAuth()
+    private var lockStore = FakeLockStore()
     private var now = Date(timeIntervalSince1970: 1_000)
 
     override func setUp() async throws {
@@ -40,6 +53,7 @@ final class SignerModeTests: XCTestCase {
         store.removePersistentDomain(forName: suite)
         device = FakeDevice()
         auth = FakeAuth()
+        lockStore = FakeLockStore()
     }
 
     override func tearDown() async throws {
@@ -48,7 +62,8 @@ final class SignerModeTests: XCTestCase {
 
     /// A second call with the same store is the app reopened after a force quit.
     private func make(_ delay: Duration = .seconds(60)) -> SignerMode {
-        SignerMode(device: device, auth: auth, store: store, saverDelay: delay) { [unowned self] in now }
+        SignerMode(device: device, auth: auth, lockStore: lockStore, store: store, saverDelay: delay,
+                   rereadDelay: .milliseconds(30)) { [unowned self] in now }
     }
 
     private func settle() async { for _ in 0..<10 { await Task.yield() } }
@@ -57,7 +72,7 @@ final class SignerModeTests: XCTestCase {
 
     func testTurningOnLocksDimsAndKeepsTheScreenOn() {
         let mode = make()
-        XCTAssertTrue(mode.turnOn())
+        XCTAssertEqual(mode.turnOn(), .started)
         XCTAssertTrue(mode.isOn)
         XCTAssertTrue(mode.isLocked)
         XCTAssertTrue(mode.isCovered)
@@ -182,15 +197,133 @@ final class SignerModeTests: XCTestCase {
         XCTAssertEqual(device.brightness, 0.7)
     }
 
-    /// Started before the first unlock after a restart, the app can't read
-    /// its settings yet.
-    func testASettingReadLateStillLocks() {
-        let mode = make()
-        XCTAssertFalse(mode.isOn)
+    // MARK: The lock setting in the keychain
+
+    func testAReinstallComesBackLocked() {
         make().turnOn()
-        mode.didBecomeActive()
-        XCTAssertTrue(mode.isLocked)
+        store.removePersistentDomain(forName: suite)  // goes with the app; the keychain stays
+        let reinstalled = make()
+        XCTAssertTrue(reinstalled.isOn)
+        XCTAssertTrue(reinstalled.isLocked)
+        XCTAssertTrue(reinstalled.isCovered)
+    }
+
+    func testAnUnreadableSettingIsNotOff() async {
+        lockStore.state = .unreadable
+        let mode = make()
         XCTAssertTrue(mode.isCovered)
+        XCTAssertTrue(mode.isLocked)
+        XCTAssertFalse(mode.allowsNotificationActions)
+        var opened = 0
+        mode.open(URL(string: "nostrconnect://a")!) { _ in opened += 1 }
+        await mode.unlock()
+        XCTAssertEqual(auth.asked, 0, "nothing to unlock until the setting is read")
+        XCTAssertTrue(mode.isCovered)
+        XCTAssertEqual(opened, 0)
+    }
+
+    func testAnUnreadableSettingIsReadAgain() async throws {
+        lockStore.state = .unreadable
+        let locked = make()
+        lockStore.state = .on
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(locked.isOn, "read on its own, with no tap")
+        XCTAssertTrue(locked.isLocked)
+        XCTAssertTrue(device.idleTimerDisabled)
+
+        lockStore.state = .unreadable
+        let off = make()
+        var opened = 0
+        off.open(URL(string: "nostrconnect://a")!) { _ in opened += 1 }
+        lockStore.state = .off
+        off.didBecomeActive()
+        XCTAssertFalse(off.isLocked)
+        XCTAssertFalse(off.isCovered)
+        XCTAssertEqual(opened, 1, "a link that waited opens")
+        let reads = lockStore.reads
+        off.didBecomeActive()
+        XCTAssertEqual(lockStore.reads, reads, "known now, so not read again")
+    }
+
+    func testAFailedSaveDoesNotStart() {
+        lockStore.saves = false
+        let mode = make()
+        XCTAssertEqual(mode.turnOn(), .notSaved)
+        XCTAssertFalse(mode.isOn)
+        XCTAssertFalse(mode.isCovered)
+        XCTAssertFalse(device.idleTimerDisabled)
+        XCTAssertNotNil(SignerModeSetupCard.reason(.notSaved))
+        XCTAssertNotNil(SignerModeSetupCard.reason(.noPasscode))
+        XCTAssertNil(SignerModeSetupCard.reason(.started))
+    }
+
+    func testTurningOffAndTheLastAccountClearTheSetting() async {
+        let mode = make()
+        mode.turnOn()
+        XCTAssertEqual(lockStore.state, .on)
+        mode.endWithNothingToGuard()
+        XCTAssertEqual(lockStore.state, .on, "not while locked")
+        await mode.unlock()
+        await mode.turnOff()
+        XCTAssertEqual(lockStore.state, .off)
+        mode.turnOn()
+        await mode.unlock()
+        mode.endWithNothingToGuard()
+        XCTAssertEqual(lockStore.state, .off)
+        XCTAssertFalse(mode.isOn)
+    }
+
+    func testTheKeychainEntry() throws {
+        let service = "dev.nostr.clavefips.signer-mode.tests"
+        let entry = KeychainSignerLockStore(service: service)
+        defer { entry.clear() }
+        entry.clear()
+        XCTAssertEqual(entry.read(), .off)
+        XCTAssertTrue(entry.save())
+        XCTAssertTrue(entry.save(), "saving twice is fine")
+        XCTAssertEqual(KeychainSignerLockStore(service: service).read(), .on)
+        var out: AnyObject?
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                kSecReturnAttributes as String: true]
+        XCTAssertEqual(SecItemCopyMatching(q as CFDictionary, &out), errSecSuccess)
+        let attributes = try XCTUnwrap(out as? [String: Any])
+        XCTAssertEqual(attributes[kSecAttrAccessible as String] as? String,
+                       kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        entry.clear()
+        XCTAssertEqual(entry.read(), .off)
+        XCTAssertEqual(KeychainSignerLockStore.state(errSecInteractionNotAllowed), .unreadable)
+        XCTAssertEqual(KeychainSignerLockStore.state(errSecMissingEntitlement), .unreadable)
+    }
+
+    // MARK: The notification of a new request
+
+    func testALockedNotificationSaysOnlyThatARequestWaits() async {
+        let mode = make()
+        let before = PendingApprovalBanner.isLocked
+        defer { PendingApprovalBanner.isLocked = before }
+        PendingApprovalBanner.isLocked = { mode.isLocked }
+        func post() -> UNNotificationRequest {
+            PendingApprovalBanner.makeRequest(requestId: "r1", clientPubkey: String(repeating: "ab", count: 32),
+                                              method: "nip44v3_decrypt", eventKind: nil, v3Kind: 4, v3Scope: "secret-scope")
+        }
+        let open = post()
+        XCTAssertEqual(open.content.title, "Approve v3 Decryption")
+        XCTAssertTrue(open.content.body.contains("secret-scope"))
+        XCTAssertEqual(open.content.categoryIdentifier, PendingApprovalCategory.identifier)
+
+        mode.turnOn()
+        let locked = post()
+        XCTAssertEqual(locked.content.title, "A request is waiting")
+        XCTAssertEqual(locked.content.body, "")
+        XCTAssertEqual(locked.content.subtitle, "")
+        XCTAssertEqual(locked.content.categoryIdentifier, "", "no category, so no Approve or Deny")
+        XCTAssertTrue(locked.content.userInfo.isEmpty)
+        XCTAssertNotNil(locked.content.sound)
+        XCTAssertEqual(locked.identifier, open.identifier, "clear still removes it")
+        XCTAssertEqual(locked.identifier, "pending-approval-r1")
+
+        await mode.unlock()
+        XCTAssertEqual(post().content.title, "Approve v3 Decryption")
     }
 
     // MARK: Rule 2: nothing gets around it
@@ -327,7 +460,7 @@ final class SignerModeTests: XCTestCase {
     func testNoPasscodeDoesNotStart() {
         let mode = make()
         auth.canAuthenticate = false
-        XCTAssertFalse(mode.turnOn())
+        XCTAssertEqual(mode.turnOn(), .noPasscode)
         XCTAssertFalse(mode.isOn)
         XCTAssertFalse(mode.isCovered)
         XCTAssertFalse(device.idleTimerDisabled)
@@ -409,7 +542,7 @@ final class SignerModeTests: XCTestCase {
     }
 
     private func make(off: Bool) -> SignerMode {
-        store.removePersistentDomain(forName: suite)
+        lockStore.state = .off
         return make()
     }
 

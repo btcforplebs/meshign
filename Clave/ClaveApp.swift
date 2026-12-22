@@ -50,7 +50,8 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
-        SignerMode.shared.onLock = Self.clearDeliveredApprovals
+        SignerMode.shared.onLock = { Self.clearDeliveredApprovals() }
+        PendingApprovalBanner.isLocked = { SignerMode.shared.isLocked }
         SignerSaverWindow.install(SignerMode.shared)
         registerPendingApprovalCategory()
         #if DEBUG

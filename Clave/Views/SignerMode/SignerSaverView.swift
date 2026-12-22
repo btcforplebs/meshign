@@ -14,13 +14,14 @@ struct SignerSaverView: View {
     /// Keeps the longer lines clear of the edges.
     static let wideInset: CGFloat = 130
 
-    static func text(waiting: Bool, needsPasscode: Bool) -> String {
+    static func text(waiting: Bool, needsPasscode: Bool, unsure: Bool = false) -> String {
+        if unsure { return "Can't read the lock yet. Trying again" }
         if needsPasscode { return "Set a device passcode in Settings to unlock" }
         return waiting ? "A request is waiting" : "Signing"
     }
 
-    private var text: String { Self.text(waiting: mode.isWaiting, needsPasscode: mode.needsPasscode) }
-    private var speaks: Bool { mode.isWaiting || mode.needsPasscode }
+    private var text: String { Self.text(waiting: mode.isWaiting, needsPasscode: mode.needsPasscode, unsure: mode.isUnsure) }
+    private var speaks: Bool { mode.isWaiting || mode.needsPasscode || mode.isUnsure }
 
     var body: some View {
         GeometryReader { geo in
