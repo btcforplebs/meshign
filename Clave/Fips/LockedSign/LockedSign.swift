@@ -108,7 +108,7 @@ final class LockedSign {
             ParkLog.note("foreground: new registration, parking every slot")
             pool.restart { [weak self] n in self?.state = .ready(parked: n) }
         } else {
-            pool.refill(foreground: true) { [weak self] have, added in
+            pool.refill { [weak self] have, added in
                 ParkLog.note("foreground: \(have) parked, \(added) added")
                 self?.state = .ready(parked: have + added)
             }

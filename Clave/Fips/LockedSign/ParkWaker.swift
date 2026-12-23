@@ -27,7 +27,7 @@ final class ParkWaker {
 
     let pool: WakePool
     let recovery: ParkRecovery
-    /// Whether Meshign is in the foreground (the pool fills every slot then).
+    /// Whether Meshign is in the foreground.
     var foreground: () -> Bool
     /// Frames to handle (may be empty: a re-register after a restart) and
     /// the registration to open the live line on.
@@ -62,6 +62,14 @@ final class ParkWaker {
         }
         logger.notice("[wake] no frames (status \(status, privacy: .public)): the node may have restarted")
         ParkLog.note("wake with no frames (status \(status)): registering again")
+        // The node closed it, as when FIPS is turned off. Fill the slot now:
+        // the node may be off longer than Meshign may keep asking, and with
+        // no answer nothing else fills it before Meshign is opened (12 mini,
+        // 12-22). The saved port and wait key still hold when the node is
+        // back; if not, `restart` replaces these. Not for a refused wait, and
+        // not in the foreground: there a new one starts at once, and could
+        // end the same way again and again.
+        if status == 200, !foreground() { refill() }
         await recover()
     }
 
@@ -88,9 +96,11 @@ final class ParkWaker {
     }
 
     private func refill() {
-        pool.refill(foreground: foreground()) { [weak self] have, added in
+        let release = holdTime()
+        pool.refill { [weak self] have, added in
             ParkLog.note("refill: \(have) parked, \(added) added")
             self?.onParked?(have + added)
+            release()
         }
     }
 }
