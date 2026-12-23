@@ -65,10 +65,7 @@ final class LockedSign {
             recovery: ParkRecovery { [weak self] in await self?.register() },
             foreground: { UIApplication.shared.applicationState != .background },
             onWake: { [weak self] reg, items in self?.handleWake(reg, items) })
-        w.onParked = { [weak self] n in
-            guard let self, self.isEnabled else { return }
-            self.state = .ready(parked: n)
-        }
+        w.onParked = { [weak self] n in self?.showParked(n) }
         w.onNewRun = { [weak self] in self?.newNodeRun() }
         return w
     }()
@@ -113,13 +110,19 @@ final class LockedSign {
         // on a dead port or token: park them all again.
         if reg != previous {
             ParkLog.note("foreground: new registration, parking every slot")
-            pool.restart { [weak self] n in self?.state = .ready(parked: n) }
+            pool.restart { [weak self] n in self?.showParked(n) }
         } else {
             pool.refill { [weak self] have, added in
                 ParkLog.note("foreground: \(have) parked, \(added) added")
-                self?.state = .ready(parked: have + added)
+                self?.showParked(have + added)
             }
         }
+    }
+
+    /// The setting can go off while the pool fills: then it stays "Off.".
+    private func showParked(_ n: Int) {
+        guard isEnabled else { return }
+        state = .ready(parked: n)
     }
 
     /// Opens the line after a register. That takes up to a second, and the
