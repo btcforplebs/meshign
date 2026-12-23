@@ -112,7 +112,7 @@ struct ActivityEntry: Codable, Identifiable {
 /// A signing request for a protected kind, queued by the NSE for in-app approval.
 ///
 /// One row can stand for several asks: a client that gets no answer sends the
-/// same event again with a new request id. `requestEventJSON` is the newest
+/// same event, or the same text to decrypt, again with a new request id. `requestEventJSON` is the newest
 /// ask and `repeats` the ones before it. One tap answers them all.
 struct PendingRequest: Codable, Identifiable, Hashable {
     /// How long a request waits for a tap, from its newest ask.
@@ -165,10 +165,10 @@ struct PendingRequest: Codable, Identifiable, Hashable {
     /// gate, so we capture the string here defensively). Empty string for
     /// kinds without scope, nil for non-v3 methods.
     let v3Scope: String?
-    /// SHA-256 of the exact event text the client asked to sign (`sign_event`
-    /// only). Nil for other methods and older rows, which never merge.
+    /// What was asked for, from `askHash`. Nil for the methods it leaves out
+    /// and for older rows, which never merge.
     let eventTextHash: String?
-    /// Earlier asks for the same event, oldest first.
+    /// Earlier asks for the same thing, oldest first.
     private(set) var repeats: [Ask]
 
     init(
@@ -202,8 +202,22 @@ struct PendingRequest: Codable, Identifiable, Hashable {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// SHA-256 of the exact event text to sign, or of everything a decrypt
+    /// names: whose key, the text and, for v3, its kind and scope. Each part
+    /// goes in with its length, so no two decrypts read the same.
+    static func askHash(method: String, params: [String]) -> String? {
+        switch method {
+        case "sign_event":
+            return params.first.map(hash(ofEventText:))
+        case "nip04_decrypt", "nip44_decrypt", "nip44v3_decrypt":
+            return hash(ofEventText: params.map { "\($0.utf8.count):\($0)" }.joined())
+        default:
+            return nil
+        }
+    }
+
     /// Whether `other` asks for what this row is already waiting on: same
-    /// account, same client key and the very same event text. An expired row
+    /// account, same client key and the very same `askHash`. An expired row
     /// is never brought back.
     func isAskedAgain(by other: PendingRequest) -> Bool {
         guard let eventTextHash, eventTextHash == other.eventTextHash else { return false }
