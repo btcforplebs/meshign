@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftUI
+import UIKit
 
 /// Offers "Sign while locked" once an app has been given Full Trust. The
 /// setting is off by default and easy to miss, and without it a Full Trust
@@ -36,6 +37,11 @@ final class LockedSignOffer {
 
     /// The app being asked about, by client pubkey.
     private(set) var asking: String?
+
+    /// The alert is up, or still closing. Another root alert opened in that
+    /// time is dropped by iOS while SwiftUI believes it is showing, so neither
+    /// one is seen. Whatever takes the offer's place waits for this to end.
+    fileprivate(set) var isOnScreen = false
 
     @ObservationIgnored private let isOn: @MainActor () -> Bool
     @ObservationIgnored private let turnOn: @MainActor () -> Void
@@ -104,17 +110,57 @@ final class LockedSignOffer {
 
 extension View {
     /// Shows `offer`'s question. `held` keeps it back while something more
-    /// urgent (a request to approve) is on screen; it comes back after.
+    /// urgent (a request to approve) is waiting; it comes back after. That
+    /// something must itself wait for `offer.isOnScreen` to end.
     func lockedSignOffer(_ offer: LockedSignOffer, held: Bool) -> some View {
-        alert(LockedSignOffer.title, isPresented: Binding(
-            get: { offer.asking != nil && !held },
-            // Only a button answers. Being withdrawn isn't an answer.
-            set: { _ in }
-        )) {
-            Button("Turn on") { offer.accept() }
-            Button("Not now", role: .cancel) { offer.decline() }
-        } message: {
-            Text(LockedSignOffer.message)
-        }
+        modifier(LockedSignOfferAlert(offer: offer, held: held))
+    }
+}
+
+private struct LockedSignOfferAlert: ViewModifier {
+    let offer: LockedSignOffer
+    let held: Bool
+    @State private var isPresented = false
+
+    private var wanted: Bool { offer.asking != nil && !held }
+
+    func body(content: Content) -> some View {
+        content
+            .alert(LockedSignOffer.title, isPresented: Binding(
+                get: { isPresented && wanted },
+                // Only a button answers. Being withdrawn isn't an answer.
+                set: { _ in }
+            )) {
+                Button("Turn on") { offer.accept() }
+                Button("Not now", role: .cancel) { offer.decline() }
+            } message: {
+                Text(LockedSignOffer.message)
+            }
+            .task(id: wanted) {
+                if !wanted {
+                    isPresented = false
+                    guard offer.isOnScreen else { return }
+                }
+                // One alert at a time, both ways: let the one before finish
+                // closing. SwiftUI doesn't say when it has, so look.
+                repeat { try? await Task.sleep(for: .milliseconds(50)) }
+                    while !Task.isCancelled && Self.alertIsUp
+                guard !Task.isCancelled else { return }
+                offer.isOnScreen = wanted
+                isPresented = wanted
+            }
+    }
+
+    private static var alertIsUp: Bool {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+            .contains { window in
+                var top = window.rootViewController?.presentedViewController
+                while let shown = top {
+                    if shown is UIAlertController { return true }
+                    top = shown.presentedViewController
+                }
+                return false
+            }
     }
 }
