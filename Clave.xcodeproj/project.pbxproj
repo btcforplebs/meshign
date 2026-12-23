@@ -229,6 +229,7 @@
 				LockedSign/BatchMethodsTests.swift,
 				LockedSign/LiveLineCloseTests.swift,
 				LockedSign/LiveLineTests.swift,
+				LockedSign/LockedSignOfferAlertTests.swift,
 				LockedSign/LockedSignOfferTests.swift,
 				LockedSign/NodeRestartTests.swift,
 				LockedSign/OffOnWakeTests.swift,

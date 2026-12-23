@@ -262,7 +262,7 @@ final class LowTrustRepeatTests: XCTestCase {
         XCTAssertFalse(row("1").isAskedAgain(by: row("2", signer: "t")))
         XCTAssertFalse(row("1").isAskedAgain(by: row("2", hash: "i")))
         XCTAssertFalse(row("1", method: "nip44_decrypt", hash: nil).isAskedAgain(by: row("2", method: "nip44_decrypt", hash: nil)),
-                       "no event text, no merge")
+                       "no hash (a row from an older build), no merge")
     }
 
     // MARK: - Storage

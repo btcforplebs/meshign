@@ -249,7 +249,8 @@ extension AppState {
     /// error) clear the row because retry can't succeed.
     ///
     /// Asked more than once (`PendingRequest.repeats`): the newest ask is the
-    /// one signed, and the ones before it get that same signed event.
+    /// one answered, and the ones before it get that same signed event or
+    /// decrypted text.
     ///
     /// Only a request still waiting in storage is signed. The screen may be
     /// stale: the client may have asked again, or the request may have been
@@ -305,9 +306,9 @@ extension AppState {
             if result.status == "signed" {
                 // Read again: the client may have asked once more meanwhile.
                 let row = performRemovePending(request)
-                if let signed = result.signedEventJSON {
+                if let answer = result.repeatAnswer {
                     for ask in row.asks where ask.requestEventJSON != request.requestEventJSON {
-                        await LightSigner.sendApproved(signedEventJSON: signed, privateKey: privateKey,
+                        await LightSigner.sendApproved(answer: answer, privateKey: privateKey,
                                                        requestEventJSON: ask.requestEventJSON,
                                                        responseRelayUrl: ask.responseRelayUrl)
                     }

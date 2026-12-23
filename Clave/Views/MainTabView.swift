@@ -109,7 +109,9 @@ struct MainTabView: View {
         .alert(
             appState.approvalAlertTitle,
             isPresented: Binding(
-                get: { appState.activeApprovalRequest != nil },
+                // A request that arrives over the "Sign while locked" offer
+                // waits for that alert to close, or neither would show.
+                get: { appState.activeApprovalRequest != nil && !LockedSignOffer.shared.isOnScreen },
                 set: { _ in
                     // No-op setter is critical for auto-chain. SwiftUI
                     // calls setter(false) synchronously when ANY button is
