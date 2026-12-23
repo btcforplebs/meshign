@@ -78,6 +78,13 @@ final class ParkWaker {
         await recover()
     }
 
+    /// Meshign left the screen. Slots that FIPS emptied while it was on
+    /// screen are still empty if FIPS Node didn't answer since, and only a
+    /// wake would fill them: with none connected, none comes.
+    func enteredBackground() {
+        refill()
+    }
+
     private func recover() async {
         let release = holdTime()
         defer { release() }

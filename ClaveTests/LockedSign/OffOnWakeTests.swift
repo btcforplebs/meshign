@@ -205,6 +205,24 @@ final class OffOnWakeTests: XCTestCase {
         XCTAssertEqual(r.slots.most, 1)
     }
 
+    /// FIPS stops with Meshign on screen and stays off longer than Meshign
+    /// asks for it. Leaving Meshign fills the slots.
+    func testLeavingMeshignFillsWhatFipsEndedOnScreen() async {
+        let r = rig(open: 6, retrying: 12, foreground: true)
+        for w in r.slots.fipsStops() { await w.value }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(r.slots.parked, 12, "nothing is filled on screen with no answer")
+
+        r.waker.enteredBackground()
+        await settle(r)
+        XCTAssertEqual(r.slots.count(.new), 8)
+        XCTAssertEqual(r.slots.most, 1)
+        XCTAssertEqual(r.held(), 0)
+        r.slots.startNew(nodeUp: true)
+        let woke = await r.slots.answer("retry")
+        XCTAssertTrue(woke, "nothing open at the node")
+    }
+
     /// A refused wait (403) is not parked again with the same key, and an
     /// empty one not in the foreground, where it starts at once: either
     /// could go round and round.

@@ -57,7 +57,7 @@ final class LockedSign {
         for l in links.values { if let id = l.doorId { FipsBunkerDoor.shared.detachParked(id) } }
         links = [:]
     }
-    @ObservationIgnored private lazy var slots = URLSessionWakeSlots(owner: self)
+    @ObservationIgnored private(set) lazy var slots = URLSessionWakeSlots(owner: self)
     @ObservationIgnored private lazy var pool = WakePool(slots: slots)
     @ObservationIgnored private lazy var waker: ParkWaker = {
         let w = ParkWaker(
@@ -65,7 +65,10 @@ final class LockedSign {
             recovery: ParkRecovery { [weak self] in await self?.register() },
             foreground: { UIApplication.shared.applicationState != .background },
             onWake: { [weak self] reg, items in self?.handleWake(reg, items) })
-        w.onParked = { [weak self] n in self?.state = .ready(parked: n) }
+        w.onParked = { [weak self] n in
+            guard let self, self.isEnabled else { return }
+            self.state = .ready(parked: n)
+        }
         w.onNewRun = { [weak self] in self?.newNodeRun() }
         return w
     }()
@@ -84,7 +87,11 @@ final class LockedSign {
         NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.line.enteredBackground() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.line.enteredBackground()
+                if self.isEnabled { self.waker.enteredBackground() }
+            }
         }
     }
 
@@ -397,7 +404,9 @@ final class URLSessionWakeSlots: NSObject, WakeSlots, URLSessionDownloadDelegate
 
     nonisolated func park(_ i: Int) {
         Task { @MainActor [weak self] in
-            guard let self, let url = self.owner?.parkedWaitURL(i) else { ParkLog.note("park slot \(i): no registration"); return }
+            // The setting can go off while a refill or a register runs.
+            guard let self, self.owner?.isEnabled == true else { return }
+            guard let url = self.owner?.parkedWaitURL(i) else { ParkLog.note("park slot \(i): no registration"); return }
             self.session(Self.prefix + "\(i)").downloadTask(with: url).resume()
             ParkLog.note("park slot \(i) (app state \(UIApplication.shared.applicationState.rawValue))")
         }
