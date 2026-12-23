@@ -77,9 +77,10 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
     /// Set for the Mac's door, where a client's own mesh address is on its
     /// connection: how many one address may have open without having proved a
     /// paired client. More are refused, so one flooding source can't take
-    /// every slot. Nil on the iPhone, whose node caps streams itself.
+    /// every slot. Set only by the listener the Mac opens to the mesh; nil
+    /// everywhere else (the iPhone's node caps streams itself).
     static let unprovenPerSource = 6
-    var sourceLimit: Int?
+    private(set) var sourceLimit: Int?
 
     /// Requests being signed at once, across the whole door. Over it a
     /// request is dropped silently after the same OK, so the wire looks the
@@ -147,11 +148,17 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
         try await start(on: "127.0.0.1", port: .any)
     }
 
+    /// The Mac's door, with the limit per mesh address.
+    func startForMesh(on host: NWEndpoint.Host, port: NWEndpoint.Port) async throws -> UInt16 {
+        try await start(on: host, port: port, perSource: Self.unprovenPerSource)
+    }
+
     /// The Mac's door: the node's mesh address and the signer's port
     /// (`MacMeshDoor`). There a client's flow comes straight to this
     /// listener, so it gets the same rules as every other connection.
-    func start(on host: NWEndpoint.Host, port: NWEndpoint.Port) async throws -> UInt16 {
+    private func start(on host: NWEndpoint.Host, port: NWEndpoint.Port, perSource: Int? = nil) async throws -> UInt16 {
         if let p = queue.sync(execute: { listener != nil ? boundPort : nil }), p != 0 { return p }
+        queue.sync { sourceLimit = perSource }
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
         ws.maximumMessageSize = Self.maxMessageBytes

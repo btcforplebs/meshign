@@ -181,7 +181,7 @@ final class MacDoorTests: XCTestCase {
 
     func testAPortAnotherProgramHoldsIsSaid() async throws {
         let holder = FipsBunkerDoor()
-        _ = try await holder.start(on: "127.0.0.1", port: try XCTUnwrap(NWEndpoint.Port(rawValue: port)))
+        _ = try await holder.startForMesh(on: "127.0.0.1", port: try XCTUnwrap(NWEndpoint.Port(rawValue: port)))
         await tick()
         XCTAssertEqual(mac.state, .blocked("Another program on this Mac uses port \(port)."))
         XCTAssertEqual(bridge.asked, [], "a port someone else serves is never opened to the mesh")
@@ -256,6 +256,17 @@ final class MacDoorTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(ended.count, 20 - FipsBunkerDoor.unprovenPerSource)
         XCTAssertNil(FipsBunkerDoor().sourceLimit, "the iPhone's door has no such limit")
+    }
+
+    /// The app makes its door at launch, tests too. The limit comes with
+    /// the mesh listener only, so the loopback door used elsewhere keeps none.
+    func testTheLimitComesWithTheMeshListenerOnly() async throws {
+        XCTAssertNil(door.sourceLimit, "made, not opened")
+        await tick()
+        XCTAssertEqual(door.sourceLimit, FipsBunkerDoor.unprovenPerSource)
+        await mac.close()
+        _ = try await door.start()
+        XCTAssertNil(door.sourceLimit, "a loopback door after it")
     }
 
     private final class Ended: @unchecked Sendable {

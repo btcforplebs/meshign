@@ -66,7 +66,6 @@ final class MacMeshDoor {
          now: @escaping () -> Date = { Date() }) {
         self.bridge = bridge
         self.door = door
-        door.sourceLimit = FipsBunkerDoor.unprovenPerSource
         self.port = port
         self.address = address
         self.now = now
@@ -132,7 +131,7 @@ final class MacMeshDoor {
     private func bind(_ host: String) async throws {
         for left in (0..<10).reversed() {
             do {
-                _ = try await door.start(on: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? .any)
+                _ = try await door.startForMesh(on: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? .any)
                 return
             } catch where Self.isInUse(error) && left > 0 {
                 try await Task.sleep(for: .milliseconds(50))
