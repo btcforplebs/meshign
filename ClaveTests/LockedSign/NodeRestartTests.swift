@@ -73,6 +73,14 @@ final class NodeRestartTests: XCTestCase {
             return true
         }
 
+        /// As the node's `watchWait`: a wait the app cancelled isn't held.
+        private func forgetWhenClosed(_ c: NWConnection) {
+            c.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] _, _, _, _ in
+                guard let self else { return }
+                self.lock.withLock { self.held.removeAll { $0.conn === c } }
+            }
+        }
+
         private func accept(_ c: NWConnection) {
             c.start(queue: .global())
             readHead(c, Data())
@@ -99,6 +107,7 @@ final class NodeRestartTests: XCTestCase {
                 if ok {
                     c.send(content: Data("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n".utf8),
                            completion: .contentProcessed { _ in })
+                    self.forgetWhenClosed(c)
                 } else {
                     c.send(content: Data("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
                            isComplete: true, completion: .contentProcessed { _ in c.cancel() })
