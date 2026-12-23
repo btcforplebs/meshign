@@ -74,6 +74,14 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
     /// `reserveProveWithin`; its first EVENT decides, anything else closes it.
     static let reservedSlots = 2
     static let reserveProveWithin: TimeInterval = 5
+    /// Set for the Mac's door, where a client's own mesh address is on its
+    /// connection: how many one address may have open without having proved a
+    /// paired client. More are refused, so one flooding source can't take
+    /// every slot. Set only by the listener the Mac opens to the mesh; nil
+    /// everywhere else (the iPhone's node caps streams itself).
+    static let unprovenPerSource = 6
+    private(set) var sourceLimit: Int?
+
     /// Requests being signed at once, across the whole door. Over it a
     /// request is dropped silently after the same OK, so the wire looks the
     /// same and a flood can't pile up signer runs in the tunnel (Tron, #17).
@@ -118,6 +126,8 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
         /// such a connection is never closed for room or by the deadline.
         /// A stranger's key proves nothing (anyone can sign a request).
         var paired = false
+        /// The address it came from, on the Mac's door.
+        var source: String?
         var inFlight = 0
         /// Came in on a reserved slot: its first EVENT must prove a paired
         /// client, or the connection is closed.
@@ -135,13 +145,26 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
     /// Binds 127.0.0.1 on a free port. Returns the port; an already-running
     /// door returns its port.
     func start() async throws -> UInt16 {
+        try await start(on: "127.0.0.1", port: .any)
+    }
+
+    /// The Mac's door, with the limit per mesh address.
+    func startForMesh(on host: NWEndpoint.Host, port: NWEndpoint.Port) async throws -> UInt16 {
+        try await start(on: host, port: port, perSource: Self.unprovenPerSource)
+    }
+
+    /// The Mac's door: the node's mesh address and the signer's port
+    /// (`MacMeshDoor`). There a client's flow comes straight to this
+    /// listener, so it gets the same rules as every other connection.
+    private func start(on host: NWEndpoint.Host, port: NWEndpoint.Port, perSource: Int? = nil) async throws -> UInt16 {
         if let p = queue.sync(execute: { listener != nil ? boundPort : nil }), p != 0 { return p }
+        queue.sync { sourceLimit = perSource }
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
         ws.maximumMessageSize = Self.maxMessageBytes
         let params = NWParameters.tcp
         params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
-        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        params.requiredLocalEndpoint = .hostPort(host: host, port: port)
         params.allowLocalEndpointReuse = true
         let l = try NWListener(using: params)
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<UInt16, Error>) in
@@ -152,22 +175,50 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
                 case .ready:
                     let p = l.port?.rawValue ?? 0
                     self.boundPort = p
-                    logger.notice("[door] listening on 127.0.0.1:\(p, privacy: .public)")
+                    logger.notice("[door] listening on port \(p, privacy: .public)")
                     if !resumed { resumed = true; cont.resume(returning: p) }
                 case .failed(let e):
                     logger.error("[door] failed: \(e.localizedDescription, privacy: .public)")
-                    self.listener = nil
-                    self.boundPort = 0
+                    self.forget(l)
                     if !resumed { resumed = true; cont.resume(throwing: e) }
+                case .waiting(let e):
+                    // No such address yet (the Mac's node is off): the caller
+                    // tries again, this listener never comes up later.
+                    guard !resumed else { break }
+                    resumed = true
+                    self.forget(l)
+                    l.cancel()
+                    cont.resume(throwing: e)
                 case .cancelled:
-                    self.listener = nil
-                    self.boundPort = 0
+                    self.forget(l)
+                    if !resumed { resumed = true; cont.resume(throwing: CancellationError()) }
                 default: break
                 }
             }
             l.newConnectionHandler = { [weak self] c in self?.accept(c) }
             queue.sync { listener = l }
             l.start(queue: queue)
+        }
+    }
+
+    /// On `queue`. A listener that ended late must not take a newer one's
+    /// place with it.
+    private func forget(_ l: NWListener) {
+        guard listener === l else { return }
+        listener = nil
+        boundPort = 0
+    }
+
+    /// Closes the listener and every connection, and keeps the held answers:
+    /// a client whose link died with the node gets its answer when it
+    /// reconnects (`bufferTTL`).
+    func closeListener() {
+        queue.sync {
+            listener?.cancel()
+            listener = nil
+            for c in conns.values { c.link.close() }
+            conns.removeAll()
+            boundPort = 0
         }
     }
 
@@ -186,7 +237,17 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
     // MARK: - Connections (on `queue`)
 
     private func accept(_ nw: NWConnection) {
+        var source: String?
+        if let sourceLimit, case .hostPort(let host, _) = nw.endpoint {
+            source = "\(host)"
+            guard conns.values.filter({ !$0.paired && $0.source == source }).count < sourceLimit else {
+                logger.warning("[door] too many new connections from one address, refusing one")
+                nw.cancel()
+                return
+            }
+        }
         guard let c = admit(WebSocketDoorLink(nw)) else { return }
+        c.source = source
         nw.stateUpdateHandler = { [weak self, weak c] state in
             guard let self, let c else { return }
             switch state {

@@ -164,7 +164,7 @@ struct MultiAccountDiagnosticsView: View {
             }
             .disabled(appState.currentAccount == nil)
 
-            Text("Generated test accounts use a random keypair and stay on this phone. Delete them with the row buttons above when done.")
+            Text("Generated test accounts use a random keypair and stay on this \(Here.device). Delete them with the row buttons above when done.")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }

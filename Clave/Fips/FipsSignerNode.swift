@@ -145,7 +145,12 @@ nonisolated enum FipsNodeBridge {
         case tooOld
     }
 
+    #if DEBUG && os(macOS)
+    /// Mac tests answer on their own port: this Mac may run a real FIPS Node.
+    nonisolated(unsafe) static var port: UInt16 = 4240
+    #else
     static let port: UInt16 = 4240
+    #endif
     static let notYours = "This isn't your FIPS Node."
     static let tag = Data("fipsnode-bridge/1/node".utf8)
 

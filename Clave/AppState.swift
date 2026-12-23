@@ -3,7 +3,11 @@ import CryptoKit
 import NostrSDK
 import Observation
 import os.log
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 enum ClaveError: LocalizedError {
     case noSignerKey

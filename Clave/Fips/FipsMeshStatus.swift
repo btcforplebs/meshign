@@ -242,8 +242,9 @@ nonisolated struct BridgeFipsStatusSource: FipsStatusSource {
     }
 }
 
-// MARK: - Parked status (locked signing)
+// MARK: - Parked status (locked signing, iPhone only)
 
+#if os(iOS)
 extension LockedSign.State {
     /// One line under the "Sign while locked" switch.
     var caption: String {
@@ -261,3 +262,4 @@ extension LockedSign.State {
 
     var isWorking: Bool { if case .ready = self { return true } else { return false } }
 }
+#endif

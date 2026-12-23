@@ -27,7 +27,7 @@ struct MeshNodeView: View {
                 } header: {
                     Text("Node key")
                 } footer: {
-                    Text("Identifies this phone on the FIPS mesh. It is not your Nostr address: don't give it out as your npub. Your Nostr keys are under Settings › Your Nostr keys, and never reach the node.")
+                    Text("Identifies this \(Here.device) on the FIPS mesh. It is not your Nostr address: don't give it out as your npub. Your Nostr keys are under Settings › Your Nostr keys, and never reach the node.")
                 }
             }
 
@@ -312,7 +312,7 @@ struct MeshPeerDetailView: View {
     private func originText(_ o: FipsMeshPeer.Origin) -> String {
         switch o {
         case .recommended:
-            "One of the recommended public nodes, chosen for this phone. Not pinned: the node replaces it if it stops answering."
+            "One of the recommended public nodes, chosen for this \(Here.device). Not pinned: the node replaces it if it stops answering."
         case .discovered:
             "Picked automatically from an advert. Not pinned: the node may swap it for another peer later."
         case .nearby:

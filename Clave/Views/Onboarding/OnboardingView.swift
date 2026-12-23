@@ -291,7 +291,7 @@ struct OnboardingView: View {
                 Text("Key Secured")
                     .font(.largeTitle.bold())
 
-                Text("Your key is stored securely in the iOS Keychain.")
+                Text("Your key is stored securely in the \(Here.keychain).")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -325,7 +325,7 @@ struct OnboardingView: View {
 
                 howItWorksRow(number: "1", text: "Open Connect and copy your FIPS sign-in link")
                 howItWorksRow(number: "2", text: "Paste it into a Nostr app that runs FIPS")
-                howItWorksRow(number: "3", text: "Meshign signs over the FIPS mesh through FIPS Node, never a relay, even while your phone is locked")
+                howItWorksRow(number: "3", text: Self.howItSigns)
             }
             .padding(.horizontal, 32)
 
@@ -358,6 +358,12 @@ struct OnboardingView: View {
                 .foregroundStyle(.secondary)
         }
     }
+
+    #if os(macOS)
+    static let howItSigns = "Meshign signs over the FIPS mesh through FIPS Node, never a relay, even with its window closed"
+    #else
+    static let howItSigns = "Meshign signs over the FIPS mesh through FIPS Node, never a relay, even while your phone is locked"
+    #endif
 
     // MARK: - Actions
 

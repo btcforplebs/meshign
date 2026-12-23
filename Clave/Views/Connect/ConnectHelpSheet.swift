@@ -16,7 +16,7 @@ struct ConnectHelpSheet: View {
                     VStack(alignment: .leading, spacing: 12) {
                         step(1, "Copy the sign-in link, or let the other app scan its code.")
                         step(2, "Paste it where the app asks for a bunker link. That app needs FIPS on its device too.")
-                        step(3, "The app reaches this phone through the mesh, on the signer's door (port 4846).")
+                        step(3, "The app reaches this \(Here.device) through the mesh, on the signer's door (port 4846).")
                         step(4, "Meshign asks you before each of that app's requests. To let it sign without asking, raise it in Apps.")
                     }
                     .padding(14)
@@ -71,7 +71,7 @@ struct ConnectHelpSheet: View {
                 .padding(.vertical, 4)
                 .fixedSize(horizontal: false, vertical: true)
                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 6))
-            Text("Your Nostr public key, this phone's FIPS node, and a one-time secret. No relay and no IP address.")
+            Text("Your Nostr public key, this \(Here.device)'s FIPS node, and a one-time secret. No relay and no IP address.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
@@ -89,7 +89,7 @@ struct ConnectHelpSheet: View {
                 Text("No relays")
                     .font(.subheadline.weight(.semibold))
             }
-            Text("Meshign doesn't take nostrconnect:// links or relay bunker links, and never answers through a relay. If the mesh can't reach this phone, the request fails.")
+            Text("Meshign doesn't take nostrconnect:// links or relay bunker links, and never answers through a relay. If the mesh can't reach this \(Here.device), the request fails.")
                 .font(.footnote)
         }
         .padding(14)

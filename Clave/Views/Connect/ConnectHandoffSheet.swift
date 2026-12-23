@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// The same-phone Allow sheet (spec §1.1) for `meshign://connect…&return=`.
 /// Same ask as Scan/Paste's pre-bind card: who (the link's own name, never

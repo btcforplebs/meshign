@@ -49,6 +49,9 @@ struct HomeView: View {
                         .padding(.top, 22)
                     FipsStatusRow(status: FipsHomeStatus(node.state))
                         .padding(.top, 18)
+                    #if os(macOS)
+                    MacDoorNotice()
+                    #endif
                     SignerModeRow()
                         .padding(.top, 12)
                     ForEach(repairOffers) { offer in

@@ -13,7 +13,9 @@ struct SettingsView: View {
     @State private var showClearAllConnectionsAlert = false
     @State private var showForgetNodeConfirm = false
     @State private var node = FipsSignerNode.shared
+    #if os(iOS)
     @State private var lockedSign = LockedSign.shared
+    #endif
     @State private var path = NavigationPath()
     @State private var mesh = FipsMeshStore.shared
     @State private var didRunStillHook = false
@@ -22,18 +24,20 @@ struct SettingsView: View {
         NavigationStack(path: $path) {
             ScrollViewReader { proxy in
                 Form {
-                    Section {
-                        VStack(alignment: .leading, spacing: 14) {
-                            NightTopline()
-                            MetalTitle("Settings")
-                        }
-                        .padding(.top, 8)
-                    }
+                    #if os(macOS)
+                    // A Mac draws a card behind every row, not behind a header.
+                    Section {} header: { pageTitle.padding(.bottom, 18) }
+                    #else
+                    Section { pageTitle }
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                    #endif
                     Group {
                         accountsSection.id(SettingsAnchor.keys)
                         fipsNodeSection.id(SettingsAnchor.mesh)
+                        #if os(macOS)
+                        MacSettingsSection()
+                        #endif
                         pairedAppsSection.id(SettingsAnchor.paired)
                         permissionsSection
                         aboutSection
@@ -74,6 +78,14 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private var pageTitle: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            NightTopline()
+            MetalTitle("Settings")
+        }
+        .padding(.top, 8)
     }
 
     // MARK: - Accounts (Stage C: replaces single-account "Signer Key" section)
@@ -127,7 +139,7 @@ struct SettingsView: View {
         } header: {
             Eyebrow("Account")
         } footer: {
-            Text("Your Nostr identities. Paired apps ask these keys to sign; they stay on this phone and never reach the mesh node.")
+            Text("Your Nostr identities. Paired apps ask these keys to sign; they stay on this \(Here.device) and never reach the mesh node.")
         }
         .sheet(isPresented: $showAddSheet) {
             AddAccountSheet()
@@ -284,6 +296,7 @@ struct SettingsView: View {
                 }
                 .accessibilityHint("Forgets the FIPS Node Meshign trusts")
             }
+            #if os(iOS)
             Toggle(isOn: $lockedSign.isEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Sign while locked").foregroundStyle(NV.silver)
@@ -292,6 +305,7 @@ struct SettingsView: View {
             }
             .tint(NV.periwinkle)
             .accessibilityIdentifier("settings.lockedSign")
+            #endif
         } header: {
             Eyebrow("FIPS Node")
         } footer: {
@@ -305,7 +319,7 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Meshign forgets the FIPS Node it trusts and trusts the next one that answers on this phone. Do this only after you reset or reinstalled FIPS Node, with FIPS Node turned on. Paired apps keep their pairing but need the new link.")
+            Text("Meshign forgets the FIPS Node it trusts and trusts the next one that answers on this \(Here.device). Do this only after you reset or reinstalled FIPS Node, with FIPS Node turned on. Paired apps keep their pairing but need the new link.")
         }
     }
 
@@ -531,7 +545,7 @@ struct SettingsView: View {
                 Label("Copy Recent Logs (last hour)", systemImage: "doc.on.clipboard")
             }
 
-            Text("Captures Meshign app logs only. Signing runs in the FIPS Node tunnel, a separate process; use Console.app for its logs. Paste on this phone within 2 minutes.")
+            Text("Captures Meshign app logs only. Signing runs in the FIPS Node tunnel, a separate process; use Console.app for its logs. Paste on this \(Here.device) within 2 minutes.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
@@ -551,7 +565,7 @@ struct SettingsView: View {
         .alert("Logs copied", isPresented: $showCopyLogsConfirmation) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("On this phone only, for 2 minutes.")
+            Text("On this \(Here.device) only, for 2 minutes.")
         }
     }
 }

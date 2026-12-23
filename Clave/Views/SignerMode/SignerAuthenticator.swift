@@ -45,9 +45,16 @@ final class DeviceOwnerAuthenticator: SignerAuthenticator {
         let context = LAContext()
         _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
         switch context.biometryType {
-        case .faceID: return "Face ID or the passcode"
-        case .touchID: return "Touch ID or the passcode"
-        default: return "the passcode"
+        case .faceID: return "Face ID or \(Here.passcode)"
+        case .touchID: return "Touch ID or \(Here.passcode)"
+        default: return Here.passcode
         }
     }
+
+    /// The same, on the Export row.
+    #if os(macOS)
+    static let exportName = "Touch ID or your Mac password"
+    #else
+    static let exportName = "Face ID or your passcode"
+    #endif
 }
