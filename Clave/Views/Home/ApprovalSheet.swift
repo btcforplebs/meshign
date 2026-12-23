@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 struct ApprovalSheet: View {
     let parsedURI: NostrConnectParser.ParsedURI

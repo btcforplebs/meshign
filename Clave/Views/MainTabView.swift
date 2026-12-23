@@ -1,33 +1,5 @@
 import SwiftUI
 
-/// Tab identity for `MainTabView`. Lives as a top-level enum so `AppState`
-/// can hold the current selection (`appState.selectedTab`) and sibling tabs
-/// can route between each other without a direct reference — e.g.
-/// `ConnectTabView` routes to `.home` after a successful pairing.
-enum MainTab: Hashable, CaseIterable {
-    case home, connect, apps, mesh, settings
-
-    var title: String {
-        switch self {
-        case .home: "Home"
-        case .connect: "Connect"
-        case .apps: "Apps"
-        case .mesh: "Mesh"
-        case .settings: "Settings"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .home: "house"
-        case .connect: "qrcode"
-        case .apps: "square.grid.2x2"
-        case .mesh: "point.3.filled.connected.trianglepath.dotted"
-        case .settings: "gearshape"
-        }
-    }
-}
-
 /// Floating capsule tab bar (Night Vault): five tabs, the active one in
 /// silver with a glowing dot under it.
 struct NightTabBar: View {
@@ -135,7 +107,7 @@ struct MainTabView: View {
         // mutates mid-flight (e.g. lock-screen Approve fires on the same
         // request while the alert is still on screen).
         .alert(
-            alertTitle,
+            appState.approvalAlertTitle,
             isPresented: Binding(
                 get: { appState.activeApprovalRequest != nil },
                 set: { _ in
@@ -184,7 +156,7 @@ struct MainTabView: View {
                 Task { _ = await appState.approvePendingRequest(request) }
             }
         } message: { request in
-            Text(alertMessage(for: request))
+            Text(appState.approvalAlertMessage(for: request))
         }
         // Asked at the root for the same reason; a request goes first.
         .lockedSignOffer(LockedSignOffer.shared, held: appState.activeApprovalRequest != nil)
@@ -255,77 +227,5 @@ struct MainTabView: View {
         @unknown default:
             break
         }
-    }
-
-    // MARK: - Alert content
-
-    /// Title is method-aware (sign vs encrypt vs decrypt) and shows the
-    /// chain position (e.g. "(2 of 3)") when 2+ requests are stacked so
-    /// users know how deep the chain runs and how far through they are.
-    /// Position tracks `chainPosition`/`chainTotal` from AppState so the
-    /// number stays synced as Approve/Deny advance through the queue —
-    /// "1 of 3" → "2 of 3" → "3 of 3" rather than "1 of 3" → "1 of 2"
-    /// → "1 of 1" (pre-build-59 bug).
-    private var alertTitle: String {
-        guard let request = appState.activeApprovalRequest else { return "" }
-        let base: String
-        switch request.method {
-        case "sign_event":
-            base = "Approve Signing Request"
-        case "nip04_encrypt", "nip44_encrypt":
-            base = "Approve Encryption Request"
-        case "nip04_decrypt", "nip44_decrypt":
-            base = "Approve Decryption Request"
-        case "nip44v3_encrypt":
-            base = "Approve v3 Encryption"
-        case "nip44v3_decrypt":
-            base = "Approve v3 Decryption"
-        default:
-            base = "Approve Request"
-        }
-        let total = appState.chainTotal
-        let position = appState.chainPosition
-        return total > 1 ? "\(base) (\(position) of \(total))" : base
-    }
-
-    private func alertMessage(for request: PendingRequest) -> String {
-        var lines: [String] = []
-        let clientLabel = SharedStorage.getClientPermissions(for: request.clientPubkey)?.name
-            ?? "Client …\(request.clientPubkey.suffix(8))"
-        lines.append("From: \(clientLabel)")
-
-        if request.method == "sign_event", let kind = request.eventKind {
-            lines.append(KnownKinds.label(for: kind))
-        } else if let v3Kind = request.v3Kind {
-            // v3 messages bind (kind, scope) into the MAC, so showing them here
-            // is cryptographically meaningful — they're what gives the prompt
-            // its trustworthiness vs the opaque v2 prompts above. Tap into the
-            // inbox detail view for the full grant Picker (Once / kind / kind+scope).
-            lines.append(KnownKinds.label(for: Int(v3Kind)))
-            if let scope = request.v3Scope, !scope.isEmpty {
-                lines.append("Scope: \u{201C}\(scope)\u{201D}")
-            }
-            switch KnownKinds.sensitivityTier(for: Int(v3Kind)) {
-            case .tierS:
-                lines.append("⚠️ Highly sensitive — only approve if you initiated this right now")
-            case .tierA:
-                lines.append("⚠️ Sensitive context")
-            case .tierB, .normal:
-                break
-            }
-        } else {
-            lines.append("Method: \(request.method)")
-        }
-
-        if appState.accounts.count > 1 {
-            let pubkey = request.signerPubkeyHex.isEmpty
-                ? appState.signerPubkeyHex
-                : request.signerPubkeyHex
-            let label = appState.accounts.first(where: { $0.pubkeyHex == pubkey })?.displayLabel
-                ?? String(pubkey.prefix(8))
-            lines.append("Signing as: @\(label)")
-        }
-
-        return lines.joined(separator: "\n")
     }
 }

@@ -64,7 +64,7 @@ enum AppsModel {
                 url: nostrVaultURL),
         FipsApp(id: "fips-node",
                 name: "FIPS Node",
-                line: "Puts this phone on the FIPS mesh. Meshign signs through it.",
+                line: "Puts this \(Here.device) on the FIPS mesh. Meshign signs through it.",
                 symbol: "point.3.filled.connected.trianglepath.dotted",
                 linkTitle: FipsHomeStatus.getNodeTitle,
                 url: FipsHomeStatus.getNodeURL),

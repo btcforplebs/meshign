@@ -95,7 +95,7 @@ struct AccountDetailView: View {
                    role: .destructive) { performClearConnections() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Paired apps lose access right away and must pair again to sign for this account. The account stays on this phone.")
+            Text("Paired apps lose access right away and must pair again to sign for this account. The account stays on this \(Here.device).")
         }
         .sheet(isPresented: $showExportSheet) {
             ExportKeySheet()
@@ -162,7 +162,7 @@ struct AccountDetailView: View {
         #if DEBUG
         if ProcessInfo.processInfo.environment["MESHIGN_STILL"]?.contains("-demo") == true {
             return CachedProfile(displayName: "Night Owl", name: "nightowl",
-                                 about: "Signs from the mesh. Keys stay on this phone; apps ask over FIPS and never see the nsec. Night shifts, long walks, and too many relays.",
+                                 about: "Signs from the mesh. Keys stay on this \(Here.device); apps ask over FIPS and never see the nsec. Night shifts, long walks, and too many relays.",
                                  nip05: "owl@example.com", lud16: "owl@example.com",
                                  fetchedAt: Date().timeIntervalSince1970)
         }
@@ -294,7 +294,7 @@ struct AccountDetailView: View {
             if isCurrent {
                 actionRow(icon: "key.viewfinder",
                           title: "Export private key",
-                          detail: "Shows your nsec after Face ID or your passcode.",
+                          detail: "Shows your nsec after \(DeviceOwnerAuthenticator.exportName).",
                           color: NV.amber) {
                     showExportSheet = true
                 }
@@ -313,14 +313,14 @@ struct AccountDetailView: View {
             if connectionCount > 0 {
                 actionRow(icon: "link.badge.minus",
                           title: "Unpair all apps",
-                          detail: "Unpairs \(connectionCount) app\(connectionCount == 1 ? "" : "s") from this account. They must pair again to sign. The account stays on this phone.",
+                          detail: "Unpairs \(connectionCount) app\(connectionCount == 1 ? "" : "s") from this account. They must pair again to sign. The account stays on this \(Here.device).",
                           color: NV.coral) {
                     showClearConnectionsAlert = true
                 }
             }
             actionRow(icon: "trash",
                       title: "Delete account",
-                      detail: "Deletes the private key from this phone and unpairs every app on this account. This can't be undone, so back up your nsec first if you may need it.",
+                      detail: "Deletes the private key from this \(Here.device) and unpairs every app on this account. This can't be undone, so back up your nsec first if you may need it.",
                       color: NV.coral) {
                 showDeleteAlert = true
             }

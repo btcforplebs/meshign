@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Profile metadata + image fetching, caching, and merging — extracted
 /// from AppState per the AppState god-object refactor (Stage 3b).

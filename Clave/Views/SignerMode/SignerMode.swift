@@ -1,5 +1,9 @@
 import Observation
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 import UserNotifications
 
 /// What Signer mode changes on the device. A fake stands in for it in tests.
@@ -9,6 +13,7 @@ protocol SignerModeDevice: AnyObject {
     var idleTimerDisabled: Bool { get set }
 }
 
+#if os(iOS)
 /// The real screen and idle timer.
 @MainActor
 final class SystemSignerModeDevice: SignerModeDevice {
@@ -27,6 +32,7 @@ final class SystemSignerModeDevice: SignerModeDevice {
         set { UIApplication.shared.isIdleTimerDisabled = newValue }
     }
 }
+#endif
 
 /// Signer mode: this device stays on as a signer, with the screen dark and
 /// the app locked.

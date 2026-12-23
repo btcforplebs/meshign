@@ -135,13 +135,20 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
     /// Binds 127.0.0.1 on a free port. Returns the port; an already-running
     /// door returns its port.
     func start() async throws -> UInt16 {
+        try await start(on: "127.0.0.1", port: .any)
+    }
+
+    /// The Mac's door: the node's mesh address and the signer's port
+    /// (`MacMeshDoor`). There a client's flow comes straight to this
+    /// listener, so it gets the same rules as every other connection.
+    func start(on host: NWEndpoint.Host, port: NWEndpoint.Port) async throws -> UInt16 {
         if let p = queue.sync(execute: { listener != nil ? boundPort : nil }), p != 0 { return p }
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
         ws.maximumMessageSize = Self.maxMessageBytes
         let params = NWParameters.tcp
         params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
-        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        params.requiredLocalEndpoint = .hostPort(host: host, port: port)
         params.allowLocalEndpointReuse = true
         let l = try NWListener(using: params)
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<UInt16, Error>) in
@@ -152,22 +159,50 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
                 case .ready:
                     let p = l.port?.rawValue ?? 0
                     self.boundPort = p
-                    logger.notice("[door] listening on 127.0.0.1:\(p, privacy: .public)")
+                    logger.notice("[door] listening on port \(p, privacy: .public)")
                     if !resumed { resumed = true; cont.resume(returning: p) }
                 case .failed(let e):
                     logger.error("[door] failed: \(e.localizedDescription, privacy: .public)")
-                    self.listener = nil
-                    self.boundPort = 0
+                    self.forget(l)
                     if !resumed { resumed = true; cont.resume(throwing: e) }
+                case .waiting(let e):
+                    // No such address yet (the Mac's node is off): the caller
+                    // tries again, this listener never comes up later.
+                    guard !resumed else { break }
+                    resumed = true
+                    self.forget(l)
+                    l.cancel()
+                    cont.resume(throwing: e)
                 case .cancelled:
-                    self.listener = nil
-                    self.boundPort = 0
+                    self.forget(l)
+                    if !resumed { resumed = true; cont.resume(throwing: CancellationError()) }
                 default: break
                 }
             }
             l.newConnectionHandler = { [weak self] c in self?.accept(c) }
             queue.sync { listener = l }
             l.start(queue: queue)
+        }
+    }
+
+    /// On `queue`. A listener that ended late must not take a newer one's
+    /// place with it.
+    private func forget(_ l: NWListener) {
+        guard listener === l else { return }
+        listener = nil
+        boundPort = 0
+    }
+
+    /// Closes the listener and every connection, and keeps the held answers:
+    /// a client whose link died with the node gets its answer when it
+    /// reconnects (`bufferTTL`).
+    func closeListener() {
+        queue.sync {
+            listener?.cancel()
+            listener = nil
+            for c in conns.values { c.link.close() }
+            conns.removeAll()
+            boundPort = 0
         }
     }
 

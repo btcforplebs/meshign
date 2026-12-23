@@ -119,7 +119,11 @@ struct ExportKeySheet: View {
         .snapshotProtected()
     }
 
+    #if os(macOS)
+    static let noPasscodeMessage = "Set a login password on this Mac to see your secret key. Without one, anyone at the Mac could read it."
+    #else
     static let noPasscodeMessage = "Set a passcode on this iPhone to see your secret key. Without one, anyone holding the phone could read it."
+    #endif
 
     enum RevealResult: Equatable { case key(String?), refused(String) }
 
@@ -136,12 +140,17 @@ struct ExportKeySheet: View {
 
     private func authenticate() {
         let context = LAContext()
+        #if os(macOS)
+        // Touch ID, with the Mac's password in the same prompt.
+        let policy: LAPolicy = .deviceOwnerAuthentication
+        #else
         var error: NSError?
 
         // Try biometrics first, fall back to device passcode
         let policy: LAPolicy = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
             ? .deviceOwnerAuthenticationWithBiometrics
             : .deviceOwnerAuthentication
+        #endif
 
         // Delay to avoid crashing during sheet presentation animation
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {

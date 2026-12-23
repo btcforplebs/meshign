@@ -252,9 +252,11 @@ final class SignerModeTests: XCTestCase {
         XCTAssertFalse(mode.isOn)
         XCTAssertFalse(mode.isCovered)
         XCTAssertFalse(device.idleTimerDisabled)
+        #if os(iOS)
         XCTAssertNotNil(SignerModeSetupCard.reason(.notSaved))
         XCTAssertNotNil(SignerModeSetupCard.reason(.noPasscode))
         XCTAssertNil(SignerModeSetupCard.reason(.started))
+        #endif
     }
 
     func testTurningOffAndTheLastAccountClearTheSetting() async {
@@ -273,6 +275,7 @@ final class SignerModeTests: XCTestCase {
         XCTAssertFalse(mode.isOn)
     }
 
+    #if os(iOS)
     func testTheKeychainEntry() throws {
         let service = "dev.nostr.clavefips.signer-mode.tests"
         let entry = KeychainSignerLockStore(service: service)
@@ -294,6 +297,7 @@ final class SignerModeTests: XCTestCase {
         XCTAssertEqual(KeychainSignerLockStore.state(errSecInteractionNotAllowed), .unreadable)
         XCTAssertEqual(KeychainSignerLockStore.state(errSecMissingEntitlement), .unreadable)
     }
+    #endif
 
     // MARK: The notification of a new request
 
@@ -448,7 +452,9 @@ final class SignerModeTests: XCTestCase {
         XCTAssertTrue(mode.isCovered)
         XCTAssertEqual(auth.asked, 0, "no prompt until someone taps")
         XCTAssertEqual(device.brightness, 0.7, "bright enough to notice")
+        #if os(iOS)
         XCTAssertEqual(SignerSaverView.text(waiting: true, needsPasscode: false), "A request is waiting")
+        #endif
         request.waits = false
         mode.refreshWaiting()
         XCTAssertFalse(mode.isWaiting)
@@ -483,11 +489,13 @@ final class SignerModeTests: XCTestCase {
 
     // MARK: Rule 5: the card
 
+    #if os(iOS)
     func testTheCardTellsGuidedAccessAndTheLockApart() {
         let text = SignerModeSetupCard.steps(unlock: "Face ID or the passcode").map { $0.title + " " + $0.detail }
         XCTAssertTrue(text.contains { $0.contains("Guided Access") && $0.contains("keeps people in Meshign") })
         XCTAssertTrue(text.contains { $0.contains("Face ID or the passcode") && $0.contains("keeps people out") })
     }
+    #endif
 
     // MARK: Around it
 
@@ -521,6 +529,7 @@ final class SignerModeTests: XCTestCase {
         XCTAssertFalse(device.idleTimerDisabled)
     }
 
+    #if os(iOS)
     /// The window sits over the app's own, takes its touches and hides it
     /// from VoiceOver.
     func testTheCoverShutsTheAppsWindowOff() throws {
@@ -593,9 +602,12 @@ final class SignerModeTests: XCTestCase {
             XCTAssertGreaterThan(seen.count, 10, "the mark wanders, so no pixel stays lit")
         }
     }
+    #endif
 }
 
+#if os(iOS)
 private extension UIGestureRecognizer {
     /// A recognizer sits on one view: adding it to another takes it off the first.
     func move(to view: UIView) { view.addGestureRecognizer(self) }
 }
+#endif

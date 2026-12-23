@@ -63,10 +63,12 @@ final class FipsOnlyRefusalTests: XCTestCase {
         }
     }
 
+    #if os(iOS)
     func testForegroundPush_isNotHandled() {
         XCTAssertFalse(AppDelegate.handlesPushSigning(), "a foreground push must not fetch or sign")
         XCTAssertTrue(AppDelegate.handlesPushSigning(fipsOnly: false))
     }
+    #endif
 
     func testRefusesRequest_onlyDoorIsServed() {
         XCTAssertFalse(FipsOnly.refusesRequest(responseRelayUrl: FipsResponseRoute.doorURL, responseRelayCount: 0))

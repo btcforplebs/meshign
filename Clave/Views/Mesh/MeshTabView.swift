@@ -90,7 +90,7 @@ struct MeshTabView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Eyebrow("Node key")
-                Text("this phone on the mesh, not your address")
+                Text("this \(Here.device) on the mesh, not your address")
                     .font(.system(size: 12))
                     .foregroundStyle(NV.muted)
                     .lineLimit(1).minimumScaleFactor(0.8)
@@ -298,7 +298,7 @@ struct MeshRadar: View {
                         .frame(width: 42, height: 42)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .shadow(color: NV.periwinkle.opacity(0.5), radius: 10)
-                    Text("This phone")
+                    Text("This \(Here.device)")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(NV.silver)
                 }
