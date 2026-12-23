@@ -238,12 +238,13 @@ enum SharedStorage {
         return removed
     }
 
-    /// Removes the row waiting on this very event, once the event was signed
-    /// without it (the app's trust was raised meanwhile). Returns it as stored.
-    static func removePendingRequest(signer: String, client: String, eventTextHash: String) -> PendingRequest? {
+    /// Removes the row waiting on this very event or decrypt, once it was
+    /// answered without a tap (the app was allowed more meanwhile). Returns it
+    /// as stored.
+    static func removePendingRequest(signer: String, client: String, method: String, eventTextHash: String) -> PendingRequest? {
         let cutoff = Date().timeIntervalSince1970 - PendingRequest.ttlSeconds
         guard let row = getPendingRequests().first(where: {
-            $0.eventTextHash == eventTextHash && $0.clientPubkey == client
+            $0.method == method && $0.eventTextHash == eventTextHash && $0.clientPubkey == client
                 && $0.signerPubkeyHex == signer && $0.timestamp > cutoff
         }) else { return nil }
         return removePendingRequest(id: row.id)

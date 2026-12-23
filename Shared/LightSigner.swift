@@ -32,6 +32,10 @@ enum LightSigner {
         /// "View raw event" disclosure on `ActivityDetailView`. Set only
         /// for successful sign_event results; nil otherwise.
         var signedEventJSON: String? = nil
+        /// What a repeat of this request is answered with: the signed event,
+        /// or the decrypted text. Set only once this request got it. Private
+        /// text, so it never goes in the log or an ActivityEntry.
+        var repeatAnswer: String? = nil
         /// For `nip44v3_*` results: the caller-supplied kind from the RPC
         /// params, captured so `logAndTrack` can stamp the resulting
         /// ActivityEntry with the same context the live prompt rendered.
@@ -405,7 +409,7 @@ enum LightSigner {
                             signerPubkeyHex: signerPubkey,
                             v3Kind: v3Kind,
                             v3Scope: v3Scope,
-                            eventTextHash: method == "sign_event" ? params.first.map(PendingRequest.hash(ofEventText:)) : nil
+                            eventTextHash: PendingRequest.askHash(method: method, params: params)
                         )
                         let rowId = SharedStorage.queuePendingRequest(pending)
                         askedAgain = rowId != pending.id
@@ -416,7 +420,7 @@ enum LightSigner {
                                                status: "pending", errorMessage: "Queued for approval",
                                                pendingRequestId: queuedRequestId,
                                                v3Kind: v3Kind, v3Scope: v3Scope)
-                    // The same event asked again joined the row that already
+                    // The same thing asked again joined the row that already
                     // waits: that row has its activity entry.
                     if !askedAgain {
                         logAndTrack(result: result, signerPubkey: signerPubkey, clientName: clientName)
@@ -568,29 +572,32 @@ enum LightSigner {
             await performLogoutTeardown(signerPubkey: signerPubkey, senderPubkey: senderPubkey)
         }
 
+        let askHash = PendingRequest.askHash(method: method, params: params)
+        let repeatAnswer = status == "signed" && askHash != nil ? responseResult : nil
         let result = RequestResult(method: method, eventKind: eventKind, clientPubkey: senderPubkey,
                                    status: status, errorMessage: errorMsg,
                                    signedEventId: signedEventId, signedSummary: signedSummary,
                                    signedReferencedEventId: signedReferencedEventId,
                                    signedEventJSON: signedEventJSON,
+                                   repeatAnswer: repeatAnswer,
                                    v3Kind: v3Kind, v3Scope: v3Scope)
 
-        // Signed without a tap while an earlier ask for this very event still
-        // waits for one (trust was raised in between): that approval is done.
-        // Its asks get this same signed event.
+        // Answered without a tap while an earlier ask for the very same thing
+        // still waits for one (the app was allowed more in between): that
+        // approval is done. Its asks get this same answer.
         var answered: PendingRequest?
-        if !skipProtection, let signedEventJSON, let text = params.first {
+        if !skipProtection, repeatAnswer != nil, let askHash {
             answered = SharedStorage.removePendingRequest(signer: signerPubkey, client: senderPubkey,
-                                                          eventTextHash: PendingRequest.hash(ofEventText: text))
+                                                          method: method, eventTextHash: askHash)
         }
         if let answered {
             SharedStorage.removePendingActivity(requestId: answered.id)
             PendingApprovalBanner.clear(requestId: answered.id)
         }
         logAndTrack(result: result, signerPubkey: signerPubkey, clientName: clientName)
-        if let answered, let signedEventJSON {
+        if let answered, let repeatAnswer {
             for ask in answered.asks {
-                await sendApproved(signedEventJSON: signedEventJSON, privateKey: privateKey,
+                await sendApproved(answer: repeatAnswer, privateKey: privateKey,
                                    requestEventJSON: ask.requestEventJSON, responseRelayUrl: ask.responseRelayUrl)
             }
         }
@@ -1191,16 +1198,17 @@ enum LightSigner {
                          requestEventJSON: requestEventJSON, responseRelayUrl: responseRelayUrl)
     }
 
-    /// Answers a repeat of a request the user approved with the event that
-    /// approval signed. Nothing is signed for the user here. Best-effort,
+    /// Answers a repeat of a request the user approved with what that approval
+    /// gave: the signed event or the decrypted text. Nothing is signed or
+    /// decrypted for the user here. Best-effort,
     /// like `sendRejection`.
     static func sendApproved(
-        signedEventJSON: String,
+        answer: String,
         privateKey: Data,
         requestEventJSON: String,
         responseRelayUrl: String?
     ) async {
-        await sendAnswer(result: signedEventJSON, error: nil, privateKey: privateKey,
+        await sendAnswer(result: answer, error: nil, privateKey: privateKey,
                          requestEventJSON: requestEventJSON, responseRelayUrl: responseRelayUrl)
     }
 

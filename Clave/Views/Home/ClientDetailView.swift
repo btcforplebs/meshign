@@ -209,7 +209,7 @@ struct ClientDetailView: View {
                 .font(.headline)
                 .padding(.leading, 4)
 
-            trustCard(level: .full, title: "Full Trust", subtitle: "Auto-sign all requests", color: .green)
+            trustCard(level: .full, title: "Full Trust", subtitle: Self.fullTrustNote, color: .green)
             trustCard(level: .medium, title: "Medium Trust", subtitle: "Ask for sensitive operations", color: .blue)
             trustCard(level: .low, title: "Low Trust", subtitle: "Ask for every request", color: .orange)
         }
@@ -336,6 +336,10 @@ struct ClientDetailView: View {
             }
         }
     }
+
+    /// Trust covers signing only: `ClientPermissions.isMethodAllowed` never
+    /// looks at the trust level.
+    static let fullTrustNote = "Signs without asking. Encrypting and decrypting still ask, unless you allow them under Permissions."
 
     private let encryptionMethods = [
         "nip04_encrypt", "nip04_decrypt",
