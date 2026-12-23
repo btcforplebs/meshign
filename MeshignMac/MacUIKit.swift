@@ -34,15 +34,33 @@ struct UINotificationFeedbackGenerator {
 /// concealed, which clipboard managers skip.
 @MainActor
 final class UIPasteboard {
-    static let general = UIPasteboard(.general)
+    static let general = UIPasteboard(.general, defaults: .standard)
     nonisolated enum OptionsKey { case localOnly, expirationDate }
     static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
 
     private let board: NSPasteboard
-    private var secretChange: Int?
+    private let defaults: UserDefaults?
+    /// The clipboard's change count while a secret of ours is on it. Kept on
+    /// disk too (the count, never the secret), so the next launch can clear
+    /// what a crash or force quit left.
+    private var secretChange: Int? {
+        didSet { defaults?.set(secretChange, forKey: Self.leftKey) }
+    }
+    static let leftKey = "mac.secretOnClipboard"
     private var expiry: Task<Void, Never>?
 
-    init(_ board: NSPasteboard) { self.board = board }
+    init(_ board: NSPasteboard, defaults: UserDefaults? = nil) {
+        self.board = board
+        self.defaults = defaults
+    }
+
+    /// At launch. The count starts over with the Mac, so the concealed mark
+    /// has to be there as well.
+    func clearLeftSecret() {
+        guard secretChange == nil, let left = defaults?.object(forKey: Self.leftKey) as? Int else { return }
+        if left == board.changeCount, board.types?.contains(Self.concealed) == true { board.clearContents() }
+        defaults?.removeObject(forKey: Self.leftKey)
+    }
 
     var string: String? {
         get { board.string(forType: .string) }

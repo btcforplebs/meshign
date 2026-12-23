@@ -53,6 +53,8 @@ struct MacMenuPanel: View {
     let model: MacModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openWindow) private var openWindow
+    /// The request whose buttons work. See `settled`.
+    @State private var ready: String?
 
     var body: some View {
         let status = model.status
@@ -85,7 +87,7 @@ struct MacMenuPanel: View {
             } else if model.lock.isOn {
                 row("Lock now", "lock") { model.lock.lock() }
             }
-            row("Quit and stop signing", "power") { NSApp.terminate(nil) }
+            row("Quit and stop signing", "power") { MacModel.quit() }
         }
         .padding(14)
         .frame(width: 300)
@@ -111,12 +113,13 @@ struct MacMenuPanel: View {
                         .font(.system(size: 12)).foregroundStyle(NV.silver.opacity(0.9))
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
-                        Button("Deny") { answer { model.appState.denyPendingRequest(request) } }
+                        Button("Deny") { answer(request) { model.appState.denyPendingRequest(request) } }
                             .buttonStyle(MacPillStyle(fill: .clear))
-                        Button("Approve") { answer { Task { _ = await model.appState.approvePendingRequest(request) } } }
+                        Button("Approve") { answer(request) { Task { _ = await model.appState.approvePendingRequest(request) } } }
                             .buttonStyle(MacPillStyle(fill: NV.keyIndigo))
                     }
                     .id(request.id)
+                    .disabled(ready != request.id)
                 }
             }
             .padding(12)
@@ -124,12 +127,13 @@ struct MacMenuPanel: View {
             .background(NV.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(NV.amber.opacity(0.3), lineWidth: 1))
             .padding(.top, 12)
+            .settled(request.id, into: $ready)
         }
     }
 
     /// The panel may have been drawn before the lock came down.
-    private func answer(_ run: () -> Void) {
-        guard !model.lock.isLocked else { return }
+    private func answer(_ request: PendingRequest, _ run: () -> Void) {
+        guard !model.lock.isLocked, ready == request.id else { return }
         model.lock.touched()
         run()
     }
@@ -151,6 +155,19 @@ struct MacMenuPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+extension View {
+    /// Sets `ready` to the request on screen once it has been there longer
+    /// than a double-click takes. The next request lands under the pointer,
+    /// and a second click meant for the last one must not answer it.
+    func settled(_ id: String?, into ready: Binding<String?>) -> some View {
+        task(id: id) {
+            ready.wrappedValue = nil
+            try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+            if !Task.isCancelled { ready.wrappedValue = id }
+        }
     }
 }
 

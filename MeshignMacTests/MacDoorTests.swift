@@ -236,6 +236,35 @@ final class MacDoorTests: XCTestCase {
         node.stop()
     }
 
+    // MARK: One source
+
+    /// One address can't fill the door: past its share it is hung up on.
+    func testOneSourceGetsOnlyItsShareOfConnections() async throws {
+        await tick()
+        let port = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
+        let flood = (0..<20).map { _ in NWConnection(host: "127.0.0.1", port: port, using: .tcp) }
+        defer { flood.forEach { $0.cancel() } }
+        let ended = Ended()
+        for c in flood {
+            c.stateUpdateHandler = { [weak c] s in
+                guard s == .ready, let c else { return }
+                c.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, done, error in if done || error != nil { ended.add() } }
+            }
+            c.start(queue: .global())
+        }
+        for _ in 0..<100 where ended.count < 14 { try await Task.sleep(for: .milliseconds(20)) }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(ended.count, 20 - FipsBunkerDoor.unprovenPerSource)
+        XCTAssertNil(FipsBunkerDoor().sourceLimit, "the iPhone's door has no such limit")
+    }
+
+    private final class Ended: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        var count: Int { lock.withLock { n } }
+        func add() { lock.withLock { n += 1 } }
+    }
+
     // MARK: Steps
 
     static func connects(_ host: NWEndpoint.Host, _ port: UInt16) async throws -> Bool {

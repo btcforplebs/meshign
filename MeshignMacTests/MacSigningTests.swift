@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import Clave
 
@@ -194,5 +196,73 @@ final class MacClient: @unchecked Sendable {
             }
             self.read()
         }
+    }
+}
+
+/// Real clicks on the menu bar panel, with a second request waiting behind
+/// the one on screen.
+@MainActor
+final class MacMenuClickTests: XCTestCase {
+    private final class KeyWindow: NSWindow {
+        override var canBecomeKey: Bool { true }
+        override var isKeyWindow: Bool { true }
+    }
+    private final class Host<V: View>: NSHostingView<V> { override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true } }
+
+    private let signer = String(repeating: "a1", count: 32), client = String(repeating: "b2", count: 32)
+    private var window: NSWindow!
+    private let model = MacModel()
+
+    override func setUp() async throws {
+        _ = NSApplication.shared
+        wipe()
+        for i in 0..<2 {
+            SharedStorage.queuePendingRequest(PendingRequest(
+                id: "r\(i)", requestEventJSON: "{}", method: "sign_event", eventKind: i, clientPubkey: client,
+                timestamp: Date().timeIntervalSince1970 - 2 + Double(i),
+                responseRelayUrl: FipsResponseRoute.doorURL, signerPubkeyHex: signer))
+        }
+        model.appState.refreshPendingRequests()
+        XCTAssertEqual(model.appState.freshPendingRequests.count, 2)
+        window = KeyWindow(contentRect: .init(x: -4000, y: -4000, width: 300, height: 282), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = Host(rootView: MacMenuPanel(model: model))
+        window.alphaValue = 0
+        window.orderFrontRegardless()
+    }
+
+    override func tearDown() async throws { window.close(); wipe() }
+
+    private func wipe() {
+        for k in [SharedConstants.pendingRequestsKey, SharedConstants.activityLogKey] { SharedConstants.sharedDefaults.removeObject(forKey: k) }
+    }
+
+    /// Clicks where Deny is: the panel's rows are laid out from the top.
+    private func click(_ n: Int) {
+        for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let e = NSEvent.mouseEvent(with: t, location: .init(x: 86, y: 118), modifierFlags: [],
+                                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                             context: nil, eventNumber: 0, clickCount: n, pressure: 1) else { return }
+            window.sendEvent(e)
+        }
+    }
+
+    func testADoubleClickAnswersOneRequestOnly() async throws {
+        click(1)
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(model.appState.freshPendingRequests.count, 2, "a request that just came up can't be answered yet")
+
+        let settle = Duration.seconds(NSEvent.doubleClickInterval + 0.4)
+        try await Task.sleep(for: settle)
+        click(1)
+        try await Task.sleep(for: .milliseconds(150))
+        click(2)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(model.appState.freshPendingRequests.count, 1, "the second click must not reach the next request")
+
+        try await Task.sleep(for: settle)
+        click(1)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(model.appState.freshPendingRequests.count, 0, "and a real click still works")
     }
 }

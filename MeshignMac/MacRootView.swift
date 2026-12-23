@@ -31,6 +31,7 @@ struct MacRootView: View {
         // no gray boxes around icons, no second frame in a field.
         .buttonStyle(.borderless)
         .textFieldStyle(.plain)
+        .background(WindowReader { model.window = $0 })
         .onAppear { model.openWindow = { [openWindow] in openWindow(id: MacModel.windowID) } }
         .onChange(of: model.appState.pendingRequests.map(\.id)) { _, _ in model.lock.refreshWaiting() }
         .onChange(of: model.appState.isKeyImported) { had, has in
@@ -42,6 +43,21 @@ struct MacRootView: View {
     private var handoff: Binding<ConnectHandoff?> {
         Binding(get: { model.lock.isCovered ? nil : model.appState.pendingConnectHandoff },
                 set: { if !model.lock.isCovered { model.appState.pendingConnectHandoff = $0 } })
+    }
+}
+
+/// Hands over the window its view is in.
+struct WindowReader: NSViewRepresentable {
+    let found: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> Reader { Reader(found) }
+    func updateNSView(_ v: Reader, context: Context) {}
+
+    final class Reader: NSView {
+        private let found: (NSWindow) -> Void
+        init(_ found: @escaping (NSWindow) -> Void) { self.found = found; super.init(frame: .zero) }
+        @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+        override func viewDidMoveToWindow() { if let window { found(window) } }
     }
 }
 
@@ -79,7 +95,7 @@ struct MacPages: View {
         // The iPhone's root alert (MainTabView): same words, same rules.
         .alert(
             appState.approvalAlertTitle,
-            isPresented: Binding(get: { appState.activeApprovalRequest != nil }, set: { _ in }),
+            isPresented: Binding(get: { ready != nil && appState.activeApprovalRequest?.id == ready }, set: { _ in }),
             presenting: appState.activeApprovalRequest
         ) { request in
             Button("Not now", role: .cancel) { appState.dismissAllActiveAlerts() }
@@ -88,11 +104,14 @@ struct MacPages: View {
         } message: { request in
             Text(appState.approvalAlertMessage(for: request))
         }
+        .settled(appState.activeApprovalRequest?.id, into: $ready)
         .sheet(isPresented: $showV3Explainer) { V3ExplainerCardView() }
         .onAppear { showV3Explainer = SharedStorage.needsV3ExplainerCard() }
     }
 
     @State private var showV3Explainer = false
+    /// The request the alert may ask about. See `settled`.
+    @State private var ready: String?
 }
 
 struct MacSidebar: View {

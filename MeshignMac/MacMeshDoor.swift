@@ -66,6 +66,7 @@ final class MacMeshDoor {
          now: @escaping () -> Date = { Date() }) {
         self.bridge = bridge
         self.door = door
+        door.sourceLimit = FipsBunkerDoor.unprovenPerSource
         self.port = port
         self.address = address
         self.now = now

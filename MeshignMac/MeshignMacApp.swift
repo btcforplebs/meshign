@@ -29,7 +29,7 @@ struct MeshignMacApp: App {
             }
             CommandGroup(after: .appSettings) { LockCommand(lock: .shared) }
             CommandGroup(replacing: .appTermination) {
-                Button("Quit Meshign and Stop Signing") { NSApp.terminate(nil) }
+                Button("Quit Meshign and Stop Signing") { MacModel.quit() }
                     .keyboardShortcut("q", modifiers: .command)
             }
             CommandMenu("Go") { GoCommands(appState: MacModel.shared.appState) }

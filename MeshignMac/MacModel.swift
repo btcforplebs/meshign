@@ -34,8 +34,10 @@ final class MacModel {
         SharedStorage.migrateIfNeeded()
         appState.loadState()
         appState.refreshPendingRequests()
+        UIPasteboard.general.clearLeftSecret()
         wireDoor()
         wireLock()
+        wireQuit()
         applyKeepAwake()
         loop = Task { [weak self] in
             await self?.node.start()
@@ -153,9 +155,38 @@ final class MacModel {
         #endif
     }
 
+    // MARK: Quit
+
+    /// macOS refuses to quit while a window has a sheet or an alert, and then
+    /// Meshign would go on signing after "Quit and stop signing".
+    static func quit() {
+        letQuit()
+        NSApp.terminate(nil)
+    }
+
+    static func letQuit() {
+        for w in NSApp.windows { w.preventsApplicationTerminationWhenModal = false }
+    }
+
+    /// The same for a quit that isn't ours: the Dock's, a log out, a restart.
+    /// A sheet or alert that opens becomes the key window or is announced.
+    func wireQuit() {
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.willBeginSheetNotification] {
+            on(.default, name) { _ in
+                Self.letQuit()
+                DispatchQueue.main.async { Self.letQuit() }
+            }
+        }
+    }
+
     // MARK: Window
 
-    static func isMain(_ w: NSWindow) -> Bool { (w.identifier?.rawValue ?? "").hasPrefix(windowID) }
+    /// The window itself, handed over by `MacRootView`. SwiftUI's name for it
+    /// is only the fallback before that.
+    @ObservationIgnored weak var window: NSWindow?
+    static func isMain(_ w: NSWindow) -> Bool {
+        w === shared.window || (w.identifier?.rawValue ?? "").hasPrefix(windowID)
+    }
 
     func showWindow() {
         NSApp.setActivationPolicy(.regular)

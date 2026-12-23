@@ -74,6 +74,13 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
     /// `reserveProveWithin`; its first EVENT decides, anything else closes it.
     static let reservedSlots = 2
     static let reserveProveWithin: TimeInterval = 5
+    /// Set for the Mac's door, where a client's own mesh address is on its
+    /// connection: how many one address may have open without having proved a
+    /// paired client. More are refused, so one flooding source can't take
+    /// every slot. Nil on the iPhone, whose node caps streams itself.
+    static let unprovenPerSource = 6
+    var sourceLimit: Int?
+
     /// Requests being signed at once, across the whole door. Over it a
     /// request is dropped silently after the same OK, so the wire looks the
     /// same and a flood can't pile up signer runs in the tunnel (Tron, #17).
@@ -118,6 +125,8 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
         /// such a connection is never closed for room or by the deadline.
         /// A stranger's key proves nothing (anyone can sign a request).
         var paired = false
+        /// The address it came from, on the Mac's door.
+        var source: String?
         var inFlight = 0
         /// Came in on a reserved slot: its first EVENT must prove a paired
         /// client, or the connection is closed.
@@ -221,7 +230,17 @@ nonisolated final class FipsBunkerDoor: @unchecked Sendable {
     // MARK: - Connections (on `queue`)
 
     private func accept(_ nw: NWConnection) {
+        var source: String?
+        if let sourceLimit, case .hostPort(let host, _) = nw.endpoint {
+            source = "\(host)"
+            guard conns.values.filter({ !$0.paired && $0.source == source }).count < sourceLimit else {
+                logger.warning("[door] too many new connections from one address, refusing one")
+                nw.cancel()
+                return
+            }
+        }
         guard let c = admit(WebSocketDoorLink(nw)) else { return }
+        c.source = source
         nw.stateUpdateHandler = { [weak self, weak c] state in
             guard let self, let c else { return }
             switch state {
